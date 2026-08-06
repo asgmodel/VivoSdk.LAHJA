@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>LAHJA Vivo UI</title>
+  <style>body{margin:0;background:#07080a;padding:32px;min-height:100vh}#vivo{max-width:980px;margin:auto}</style>
+</head>
+<body>
+  <div id="vivo"></div>
+  <script type="module">
+    import { createVivoConversation, createVivoConversationUI } from '../dist/index.js';
+
+    // Replace with a real ConversationAdapter.
+    const adapter = {
+      async connect({ callbacks }) { setTimeout(callbacks.onOpen, 250); },
+      sendAudio() {},
+      sendVideo() {},
+      disconnect() {}
+    };
+
+    const vivo = createVivoConversation({ mode: 'video', adapter });
+    createVivoConversationUI({ client: vivo, container: '#vivo' });
+
+    vivo.on('listening.started', e => console.log('listening.started', e));
+    vivo.on('speaking.started', e => console.log('speaking.started', e));
+    vivo.on('user.speech.started', e => console.log('user.speech.started', e));
+  </script>
+</body>
+</html>

@@ -1,0 +1,1 @@
+{"version":3,"file":"legacyDomBridge.d.ts","sourceRoot":"","sources":["../../src/compat/legacyDomBridge.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,sBAAsB,EAAE,MAAM,8BAA8B,CAAC;AAE3E,MAAM,WAAW,sBAAsB;IACrC,MAAM,CAAC,EAAE,MAAM,CAAC;IAChB,MAAM,CAAC,EAAE,MAAM,CAAC;CACjB;AAED;;;GAGG;AACH,wBAAgB,qBAAqB,CAAC,MAAM,EAAE,sBAAsB,EAAE,OAAO,GAAE,sBAA2B,GAAG,MAAM,IAAI,CAoBtH"}

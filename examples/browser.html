@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>LAHJA Vivo</title></head>
+<body>
+  <video id="preview" autoplay muted playsinline width="480"></video>
+  <button id="start">Start</button>
+  <button id="mic">Toggle mic</button>
+  <button id="camera">Toggle camera</button>
+  <button id="end">End</button>
+  <script src="../dist/vivo-conversation.global.js"></script>
+  <script>
+    // For browser-global usage, pass any ConversationAdapter implementation.
+    const vivo = VivoConversation.create({ mode: 'video', adapter: window.myRealtimeAdapter });
+    vivo.on('error', console.error);
+    document.querySelector('#start').onclick = async () => {
+      await vivo.session.start();
+      document.querySelector('#preview').srcObject = vivo.getStream();
+    };
+    document.querySelector('#mic').onclick = () => vivo.microphone.toggle();
+    document.querySelector('#camera').onclick = () => vivo.camera.toggle();
+    document.querySelector('#end').onclick = () => vivo.session.end();
+  </script>
+</body>
+</html>

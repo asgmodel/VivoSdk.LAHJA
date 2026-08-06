@@ -1,0 +1,52 @@
+{
+  "name": "@modellahja/vivo",
+  "version": "1.3.0",
+  "description": "LAHJA Vivo realtime audio/video conversation SDK with VivoComponent, interview context, typed streaming text/audio events, turn lifecycle, transcripts and barge-in.",
+  "keywords": [
+    "audio",
+    "video",
+    "conversation",
+    "realtime",
+    "ai",
+    "sdk"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./global": "./dist/global.js"
+  },
+  "files": [
+    "dist",
+    "src",
+    "scripts",
+    "docs",
+    "examples",
+    "tsconfig.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "clean": "node ./scripts/clean.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run clean && tsc",
+    "prepublishOnly": "npm run verify:publish",
+    "verify:publish": "node ./scripts/verify-publish.mjs"
+  },
+  "devDependencies": {
+    "typescript": "~5.8.2"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
