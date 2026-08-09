@@ -4,9 +4,20 @@ import { MediaManager } from './media/MediaManager.js';
 import { AudioEngine } from './audio/AudioEngine.js';
 import { VideoFrameProducer } from './video/VideoFrameProducer.js';
 import { buildConversationPrompt, mergeConversationContext, normalizeConversationContext } from './context.js';
+import { createChatHistoryEntry, normalizeChatHistory, resumeChatHistory } from './history.js';
+import { normalizeKeyPass } from './keypass.js';
+import { createFloor, normalizeTurnTaking } from './turnTaking.js';
+import { SessionRecoveryStore } from './sessionPersistence.js';
 import type { ConversationAdapter } from './adapters/ConversationAdapter.js';
 import type {
   AudioConfig,
+  ChatHistory,
+  ChatHistoryEntry,
+  ChatHistoryInputEntry,
+  ChatHistoryInput,
+  KeyPassDefinition,
+  KeyPassDetection,
+  KeyPassInput,
   AudioFinalPayload,
   ConversationEventMap,
   ConversationContext,
@@ -19,10 +30,41 @@ import type {
   TurnPayload,
   VideoConfig,
   VivoConversationConfig,
-  VivoStreamEvent
+  VivoStreamEvent,
+  TurnTakingConfig,
+  TurnTakingPriority,
+  ConversationFloor,
+  SessionRecoveryCheckpoint
 } from './types.js';
 
 const uid = (prefix = 'vivo') => `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+
+/**
+ * Merge a provider's final text with text already accumulated from deltas.
+ *
+ * Providers are inconsistent: final may be a complete snapshot or only the
+ * last chunk. This helper guarantees that a shorter trailing final chunk never
+ * replaces a complete streamed transcript.
+ */
+function mergeFinalText(accumulated: string, finalText: string): string {
+  if (!finalText) return accumulated;
+  if (!accumulated) return finalText;
+  if (finalText === accumulated) return accumulated;
+
+  // Provider sent a cumulative final snapshot.
+  if (finalText.startsWith(accumulated)) return finalText;
+
+  // Provider sent only the last chunk (the bug fixed in 1.3.1).
+  if (accumulated.endsWith(finalText)) return accumulated;
+
+  // A shorter final value is much more likely to be a trailing chunk than a
+  // complete replacement. The streamed aggregate remains the source of truth.
+  if (finalText.length < accumulated.length) return accumulated;
+
+  // If the longer provider final looks like a complete corrected snapshot,
+  // prefer it. This also permits punctuation/casing corrections at turn end.
+  return finalText;
+}
 
 function concatBytes(chunks: Uint8Array[]): Uint8Array {
   const size = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
@@ -38,6 +80,7 @@ export class VivoConversationClient {
   private readonly audioEngine = new AudioEngine(this.events);
   private readonly videoProducer = new VideoFrameProducer();
   private readonly adapter: ConversationAdapter;
+  private readonly recoveryStore: SessionRecoveryStore;
   private config: VivoConversationConfig;
   private destroyed = false;
   private intentionallyStopping = false;
@@ -73,21 +116,56 @@ export class VivoConversationClient {
   private assistantAudioFinalEmitted = false;
   private assistantFinalizeTimer: ReturnType<typeof setTimeout> | null = null;
   private userFinalizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private keyPassLastMatchedAt = new Map<string, number>();
+  private keyPassMatchedOnce = new Set<string>();
+
+  private interruptionCandidateStartedAt: number | null = null;
+  private interruptionPeakLevel = 0;
+  private interruptionDetectedEmitted = false;
+  private interruptionAccepted = false;
+  private interruptionBlockedForCurrentSpeech = false;
+  private interruptionAudioBuffer: Array<{ data: Uint8Array; sampleRate: number }> = [];
+  private interruptionAudioBytes = 0;
+  private offlineInputQueue: Array<{ data: Uint8Array; sampleRate: number }> = [];
+  private offlineInputBytes = 0;
+  private deferredAssistantAudio: Array<{ data: Uint8Array; sampleRate: number; meta?: { mimeType?: string; format?: 'pcm16' | 'wav' | 'mp3' | 'opus' | 'unknown'; channels?: number } }> = [];
+  private assistantResponseCompletePending = false;
+  private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
+  private restoredCheckpoint: SessionRecoveryCheckpoint | null = null;
+  private reconnectingFromAttempt = 0;
+  private readonly pageHideHandler = () => { if (this.isActive()) this.persistRecoveryCheckpoint(); };
+  private readonly offlineHandler = () => { if (this.isActive()) this.persistRecoveryCheckpoint(); };
+  private readonly onlineHandler = () => {
+    if (this.intentionallyStopping || this.state.connected || this.state.status !== 'reconnecting') return;
+    if (this.reconnectTimer !== null && typeof window !== 'undefined') window.clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    void this.connectAdapter(false).catch((error) => this.scheduleReconnect(error));
+  };
 
   private state: ConversationState;
 
   constructor(config: VivoConversationConfig) {
     this.config = this.normalizeConfig(config);
+    this.recoveryStore = new SessionRecoveryStore(this.config.sessionPersistence);
     this.adapter = config.adapter ?? this.createAdapter();
     this.state = this.createInitialState(this.config.mode ?? 'video');
     this.bindInternalEvents();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', this.pageHideHandler);
+      window.addEventListener('offline', this.offlineHandler);
+      window.addEventListener('online', this.onlineHandler);
+    }
   }
 
   readonly session = {
     start: (options?: SessionStartOptions) => this.start(options),
     end: (reason = 'user') => this.end(reason),
     pause: () => this.pause(),
-    resume: () => this.resume()
+    resume: () => this.resume(),
+    /** Restore the most recent unexpected browser/network checkpoint. */
+    restore: () => this.restorePersistedSession(),
+    hasRecovery: () => this.hasPersistedSession(),
+    clearRecovery: () => this.clearPersistedSession()
   };
 
   readonly microphone = {
@@ -107,6 +185,27 @@ export class VivoConversationClient {
 
   readonly devices = { list: () => this.listDevices() };
 
+  readonly history = {
+    get: () => this.getChatHistory(),
+    set: (chatHistory: ChatHistoryInput) => this.setChatHistory(chatHistory),
+    append: (item: ChatHistoryInputEntry) => this.appendChatHistory(item),
+    clear: () => this.clearChatHistory()
+  };
+
+  /** Conversation-floor and interruption policy. May be changed during a live session. */
+  readonly turnTaking = {
+    get: () => this.getTurnTaking(),
+    set: (config: TurnTakingConfig) => this.setTurnTaking(config),
+    setPriority: (priority: TurnTakingPriority) => this.setTurnTakingPriority(priority)
+  };
+
+  /** Manage default KeyPass semantic interaction rules between sessions. */
+  readonly keyPass = {
+    get: () => this.getKeyPass(),
+    set: (definitions: KeyPassInput) => this.setKeyPass(definitions),
+    clear: () => this.clearKeyPass()
+  };
+
   async initialize(): Promise<void> {
     this.assertAlive();
     if (this.state.initialized) return;
@@ -118,6 +217,11 @@ export class VivoConversationClient {
       }));
     }
     this.patchState({ initialized: true, status: 'idle' });
+    const recovery = this.recoveryStore.load();
+    if (recovery) {
+      this.patchState({ recovery: { ...this.state.recovery, restorable: true } });
+      this.events.emit('session.recovery.available', { sessionId: recovery.sessionId, conversationId: recovery.conversationId, sequence: recovery.sequence, savedAt: recovery.savedAt });
+    }
   }
 
   async start(options: SessionStartOptions = {}): Promise<void> {
@@ -132,18 +236,30 @@ export class VivoConversationClient {
     this.intentionallyStopping = false;
     const sessionId = uid('ses');
     const context = mergeConversationContext(this.config.context, options.context);
+    const sourceHistory = options.chatHistory ?? this.config.chatHistory ?? this.state.chatHistory;
+    const chatHistory = resumeChatHistory(sourceHistory, options.resumeFrom);
+    const keyPass = normalizeKeyPass(options.keyPass ?? this.config.keyPass ?? this.state.keyPass);
+    const turnTaking = normalizeTurnTaking(options.turnTaking ?? this.config.turnTaking ?? this.state.turnTaking);
     const systemPrompt = buildConversationPrompt(context);
+    this.keyPassLastMatchedAt.clear();
+    this.keyPassMatchedOnce.clear();
+    this.restoredCheckpoint = null;
     this.resetActivity();
     this.resetStreaming(sessionId);
-    this.patchState({ sessionId, status: 'connecting', startedAt: null, endedAt: null, reconnectAttempts: 0, context });
-    this.events.emit('session.starting', { sessionId, context: structuredClone(context), systemPrompt });
-    await this.openMediaAndConnect();
+    this.patchState({
+      sessionId, status: 'connecting', startedAt: null, endedAt: null, reconnectAttempts: 0, context, chatHistory, keyPass, turnTaking,
+      floor: createFloor('none', turnTaking, null), recovery: { ...this.state.recovery, restored: false }
+    });
+    this.events.emit('session.starting', { sessionId, context: structuredClone(context), systemPrompt, chatHistory: structuredClone(chatHistory), keyPass: structuredClone(keyPass), turnTaking: structuredClone(turnTaking) });
+    this.persistRecoveryCheckpoint();
+    await this.openMediaAndConnect(true);
   }
 
   async end(reason = 'user'): Promise<void> {
     if (this.destroyed) return;
     this.intentionallyStopping = true;
     this.clearFinalizeTimers();
+    if (this.checkpointTimer) { clearTimeout(this.checkpointTimer); this.checkpointTimer = null; }
     if (this.reconnectTimer !== null && typeof window !== 'undefined') window.clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.leaveListening();
@@ -157,11 +273,14 @@ export class VivoConversationClient {
     this.media.stop();
     const endedAt = Date.now();
     const previousId = this.state.sessionId;
+    this.setFloor('none', 'session-ended', endedAt);
+    this.recoveryStore.clear();
     this.patchState({
       status: 'ended', connected: false, paused: false, endedAt,
       activity: { listening: false, assistantSpeaking: false, userSpeaking: false, listeningStartedAt: null, speakingStartedAt: null },
       audio: { ...this.state.audio, enabled: false, inputLevel: 0, outputLevel: 0 },
-      video: { ...this.state.video, enabled: false }
+      video: { ...this.state.video, enabled: false },
+      recovery: { ...this.state.recovery, restorable: false, lastCheckpointAt: null, restored: false }
     });
     this.events.emit('session.ended', { sessionId: previousId, endedAt, reason });
   }
@@ -174,6 +293,8 @@ export class VivoConversationClient {
     this.media.setAudioEnabled(false);
     this.media.setVideoEnabled(false);
     this.patchState({ paused: true, status: 'paused' });
+    this.setFloor('none', 'session-paused');
+    this.persistRecoveryCheckpoint();
     this.events.emit('session.paused', { sessionId: this.state.sessionId, at: Date.now() });
   }
 
@@ -184,6 +305,7 @@ export class VivoConversationClient {
     this.patchState({ paused: false });
     this.enterListening();
     this.events.emit('session.resumed', { sessionId: this.state.sessionId, at: Date.now() });
+    this.persistRecoveryCheckpoint();
   }
 
   async setMicrophone(enabled: boolean): Promise<void> {
@@ -250,6 +372,147 @@ export class VivoConversationClient {
   getContext(): Readonly<ConversationContext> { return structuredClone(this.state.context); }
   getSystemPrompt(): string { return buildConversationPrompt(this.state.context); }
 
+  getChatHistory(): Readonly<ChatHistory> { return structuredClone(this.state.chatHistory); }
+
+  setChatHistory(chatHistory: ChatHistoryInput): void {
+    this.assertAlive();
+    if (this.isActive()) {
+      throw this.report(new VivoConversationError({
+        code: 'HISTORY_LOCKED_DURING_SESSION',
+        message: 'chatHistory cannot be replaced while a session is active. Pass chatHistory to the next session.start() call instead.',
+        source: 'session', recoverable: true
+      }));
+    }
+    const normalized = normalizeChatHistory(chatHistory);
+    this.config = { ...this.config, chatHistory: normalized };
+    this.patchState({ chatHistory: normalized });
+    this.events.emit('history.changed', { chatHistory: structuredClone(normalized) });
+  }
+
+  appendChatHistory(item: ChatHistoryInputEntry): ChatHistoryEntry {
+    this.assertAlive();
+    const normalized = normalizeChatHistory([item])[0];
+    if (!normalized) throw this.report(new VivoConversationError({
+      code: 'INVALID_HISTORY_ITEM', message: 'chatHistory item must contain a non-empty content string.', source: 'session', recoverable: true
+    }));
+    const next = [...this.state.chatHistory, normalized];
+    this.patchState({ chatHistory: next });
+    this.events.emit('history.item.added', { item: structuredClone(normalized), chatHistory: structuredClone(next) });
+    this.events.emit('history.changed', { chatHistory: structuredClone(next) });
+    return structuredClone(normalized);
+  }
+
+  clearChatHistory(): void {
+    this.assertAlive();
+    if (this.isActive()) {
+      throw this.report(new VivoConversationError({
+        code: 'HISTORY_LOCKED_DURING_SESSION', message: 'chatHistory cannot be cleared while a session is active.', source: 'session', recoverable: true
+      }));
+    }
+    this.config = { ...this.config, chatHistory: [] };
+    this.patchState({ chatHistory: [] });
+    this.events.emit('history.cleared', { chatHistory: [] });
+    this.events.emit('history.changed', { chatHistory: [] });
+  }
+
+
+  getKeyPass(): Readonly<KeyPassDefinition[]> { return structuredClone(this.state.keyPass); }
+
+  setKeyPass(definitions: KeyPassInput): void {
+    this.assertAlive();
+    if (this.isActive()) {
+      throw this.report(new VivoConversationError({
+        code: 'KEYPASS_LOCKED_DURING_SESSION',
+        message: 'keyPass cannot be replaced while a session is active. Pass keyPass to the next session.start() call instead.',
+        source: 'session', recoverable: true
+      }));
+    }
+    const normalized = normalizeKeyPass(definitions);
+    this.config = { ...this.config, keyPass: normalized };
+    this.patchState({ keyPass: normalized });
+    this.events.emit('keypass.changed', { keyPass: structuredClone(normalized) });
+  }
+
+  clearKeyPass(): void {
+    this.setKeyPass([]);
+  }
+
+  getTurnTaking(): Readonly<TurnTakingConfig> { return structuredClone(this.state.turnTaking); }
+
+  setTurnTaking(config: TurnTakingConfig): void {
+    this.assertAlive();
+    const previousPriority = normalizeTurnTaking(this.state.turnTaking).priority;
+    const normalized = normalizeTurnTaking(config);
+    this.config = { ...this.config, turnTaking: normalized };
+    const previousFloor = structuredClone(this.state.floor);
+    const currentFloor = createFloor(this.state.floor.owner, normalized, this.state.floor.since);
+    this.patchState({ turnTaking: normalized, floor: currentFloor });
+    const at = Date.now();
+    if (previousPriority !== normalized.priority) {
+      this.events.emit('turntaking.priority.changed', { previous: previousPriority, current: normalized.priority, at });
+    }
+    if (previousFloor.priority !== currentFloor.priority || previousFloor.interruptible !== currentFloor.interruptible) {
+      this.events.emit('floor.changed', { previous: previousFloor, current: structuredClone(currentFloor), reason: 'turntaking-policy-changed', at });
+    }
+    this.persistRecoveryCheckpointSoon();
+  }
+
+  setTurnTakingPriority(priority: TurnTakingPriority): void {
+    this.setTurnTaking({ ...this.state.turnTaking, priority });
+  }
+
+  hasPersistedSession(): boolean {
+    return this.recoveryStore.load() !== null;
+  }
+
+  clearPersistedSession(): void {
+    this.recoveryStore.clear();
+    this.restoredCheckpoint = null;
+    this.patchState({ recovery: { ...this.state.recovery, restorable: false, lastCheckpointAt: null, restored: false } });
+    this.events.emit('session.recovery.cleared', { at: Date.now() });
+  }
+
+  async restorePersistedSession(): Promise<void> {
+    this.assertAlive();
+    if (this.isActive()) {
+      throw this.report(new VivoConversationError({ code: 'SESSION_ALREADY_ACTIVE', message: 'Cannot restore while another conversation is active.', source: 'session', recoverable: true }));
+    }
+    const checkpoint = this.recoveryStore.load();
+    if (!checkpoint) {
+      throw this.report(new VivoConversationError({ code: 'NO_RECOVERY_CHECKPOINT', message: 'No recoverable Vivo browser session was found.', source: 'session', recoverable: true }));
+    }
+    if (!this.state.initialized) await this.initialize();
+    this.intentionallyStopping = false;
+    this.restoredCheckpoint = structuredClone(checkpoint);
+    const context = normalizeConversationContext(checkpoint.context);
+    const history = normalizeChatHistory(checkpoint.chatHistory);
+
+    // Materialize text that was already visible before a reload/crash so the
+    // resumed provider never has to repeat it. Audio is intentionally not put
+    // into cookies/storage.
+    if (checkpoint.partial.userTranscript.trim() && checkpoint.partial.userTurnId && !history.some((h) => h.turnId === checkpoint.partial.userTurnId)) {
+      history.push(createChatHistoryEntry({ role: 'user', content: checkpoint.partial.userTranscript, turnId: checkpoint.partial.userTurnId, timestamp: checkpoint.savedAt, metadata: { recoveredPartial: true } }));
+    }
+    if (checkpoint.partial.assistantText.trim() && checkpoint.partial.assistantTurnId && !history.some((h) => h.turnId === checkpoint.partial.assistantTurnId)) {
+      history.push(createChatHistoryEntry({ role: 'assistant', content: checkpoint.partial.assistantText, turnId: checkpoint.partial.assistantTurnId, timestamp: checkpoint.savedAt, interrupted: true, metadata: { recoveredPartial: true } }));
+    }
+
+    const turnTaking = normalizeTurnTaking(checkpoint.turnTaking);
+    this.config = { ...this.config, context, chatHistory: history, keyPass: normalizeKeyPass(checkpoint.keyPass), turnTaking };
+    this.keyPassLastMatchedAt.clear();
+    this.keyPassMatchedOnce.clear();
+    this.resetActivity();
+    this.resetStreaming(checkpoint.sessionId, checkpoint.conversationId, checkpoint.sequence);
+    this.patchState({
+      sessionId: checkpoint.sessionId, status: 'connecting', connected: false, paused: false,
+      startedAt: checkpoint.startedAt, endedAt: null, reconnectAttempts: 0, context, chatHistory: history, keyPass: normalizeKeyPass(checkpoint.keyPass), turnTaking,
+      floor: createFloor('none', turnTaking, null),
+      recovery: { enabled: this.recoveryStore.isAvailable(), restorable: true, lastCheckpointAt: checkpoint.savedAt, restored: true }
+    });
+    this.events.emit('session.recovery.restored', { sessionId: checkpoint.sessionId, conversationId: checkpoint.conversationId, sequence: checkpoint.sequence, savedAt: checkpoint.savedAt });
+    await this.openMediaAndConnect(false);
+  }
+
   async showVivo(options: Omit<import('./ui/VivoConversationUI.js').VivoComponentOptions, 'client'>): Promise<import('./ui/VivoConversationUI.js').VivoComponent> {
     this.assertAlive();
     const { VivoComponent } = await import('./ui/VivoConversationUI.js');
@@ -312,10 +575,15 @@ export class VivoConversationClient {
     if (this.destroyed) return;
     await this.end('destroy');
     this.destroyed = true;
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.pageHideHandler);
+      window.removeEventListener('offline', this.offlineHandler);
+      window.removeEventListener('online', this.onlineHandler);
+    }
     this.events.clear();
   }
 
-  private async openMediaAndConnect(): Promise<void> {
+  private async openMediaAndConnect(firstConnection = true): Promise<void> {
     const audioConfig = this.config.audio as Required<Pick<AudioConfig, 'enabled'>> & AudioConfig;
     const videoConfig = this.config.video as Required<Pick<VideoConfig, 'enabled'>> & VideoConfig;
     const stream = await this.media.acquire(audioConfig, videoConfig).catch((e) => { throw this.fail(e); });
@@ -330,58 +598,93 @@ export class VivoConversationClient {
     if (this.state.mode === 'video' && stream.getVideoTracks().length) this.startVideoProducer(stream);
 
     this.events.emit('connection.connecting', { attempt: this.state.reconnectAttempts });
-    await this.connectAdapter(true);
+    await this.connectAdapter(firstConnection);
   }
 
   private async connectAdapter(firstConnection: boolean): Promise<void> {
     await this.adapter.connect({
       session: {
         id: this.state.sessionId!, mode: this.state.mode,
-        context: structuredClone(this.state.context), systemPrompt: buildConversationPrompt(this.state.context)
+        context: structuredClone(this.state.context), systemPrompt: buildConversationPrompt(this.state.context),
+        chatHistory: structuredClone(this.state.chatHistory),
+        keyPass: structuredClone(this.state.keyPass),
+        turnTaking: structuredClone(this.state.turnTaking),
+        recovery: this.restoredCheckpoint ? structuredClone(this.restoredCheckpoint) : this.buildRecoveryCheckpoint()
       },
       callbacks: {
         onOpen: () => {
           this.reconnectTimer = null;
           const startedAt = this.state.startedAt ?? Date.now();
+          const resumeAttempt = this.reconnectingFromAttempt || this.state.reconnectAttempts;
           this.patchState({ connected: true, startedAt, reconnectAttempts: 0 });
           this.events.emit('connection.connected', { sessionId: this.state.sessionId });
+          void this.flushOfflineInputQueue();
           this.enterListening();
-          if (firstConnection) this.events.emit('session.started', { sessionId: this.state.sessionId!, startedAt, context: structuredClone(this.state.context) });
+          if (firstConnection) {
+            this.events.emit('session.started', { sessionId: this.state.sessionId!, startedAt, context: structuredClone(this.state.context), chatHistory: structuredClone(this.state.chatHistory), keyPass: structuredClone(this.state.keyPass), turnTaking: structuredClone(this.state.turnTaking) });
+          } else {
+            this.events.emit('connection.resumed', { sessionId: this.state.sessionId, conversationId: this.conversationId, attempt: resumeAttempt, sequence: this.streamSequence });
+          }
+          this.reconnectingFromAttempt = 0;
+          this.restoredCheckpoint = null;
+          this.persistRecoveryCheckpoint();
         },
         onAudio: (data, sampleRate, meta) => this.handleAssistantAudio(data, sampleRate, meta),
         onTextDelta: (delta) => this.handleAssistantTextDelta(delta),
         onTextFinal: (text) => this.handleAssistantTextFinal(text),
         onUserTranscriptDelta: (delta) => this.handleUserTranscriptDelta(delta),
         onUserTranscriptFinal: (text) => this.handleUserTranscriptFinal(text),
-        onResponseComplete: () => this.finalizeAssistantTurn(Date.now(), this.assistantInterrupted),
+        onResponseComplete: () => this.handleAssistantResponseComplete(),
+        onKeyPass: (detection) => this.handleKeyPassDetection(detection),
         onClose: (reason) => {
-          this.leaveListening();
-          this.patchState({ connected: false });
-          this.events.emit('connection.disconnected', { reason });
-          if (!this.intentionallyStopping) this.scheduleReconnect(reason);
+          this.handleConnectionLoss(reason);
         },
         onError: (error) => {
-          this.leaveListening();
-          this.patchState({ connected: false });
-          this.events.emit('connection.disconnected', { reason: error });
+          this.handleConnectionLoss(error);
           this.emitRecoverableError(normalizeError(error, { code: 'PROVIDER_CONNECTION_ERROR', source: 'provider', recoverable: true }));
-          if (!this.intentionallyStopping) this.scheduleReconnect(error);
         }
       }
     }).catch((error) => {
-      throw this.fail(normalizeError(error, { code: 'CONNECTION_FAILED', source: 'connection', recoverable: true }));
+      const normalized = normalizeError(error, { code: 'CONNECTION_FAILED', source: 'connection', recoverable: true });
+      // A failed reconnect attempt is not a terminal session failure. Keep the
+      // client in the reconnecting state so the next backoff attempt can run
+      // without flashing an incorrect `error` lifecycle state.
+      if (!firstConnection) {
+        this.emitRecoverableError(normalized);
+        throw normalized;
+      }
+      throw this.fail(normalized);
     });
   }
 
   private handleMicrophonePcm(data: Uint8Array, sampleRate: number): void {
     const canUpload = !this.state.paused && this.state.connected && this.state.audio.enabled;
-    const halfDuplexBlocked = this.config.duplex?.mode === 'half' && this.state.activity.assistantSpeaking;
-    if (canUpload && !halfDuplexBlocked) void this.adapter.sendAudio(data, sampleRate);
+    const tt = normalizeTurnTaking(this.state.turnTaking);
+
+    if (!this.state.connected && !this.state.paused && this.config.reconnect?.queueInputWhileDisconnected !== false
+      && (this.state.status === 'reconnecting' || this.state.status === 'connecting')) {
+      this.bufferOfflineInput(data, sampleRate);
+      return;
+    }
+    const assistantOwnsFloor = this.state.activity.assistantSpeaking;
+
+    // Gate microphone packets while the assistant owns the floor. This is
+    // essential: otherwise a realtime provider may barge-in before Vivo has
+    // validated the interruption locally.
+    if (assistantOwnsFloor && !this.interruptionAccepted) {
+      this.bufferInterruptionAudio(data, sampleRate);
+    } else {
+      const halfDuplexBlocked = this.config.duplex?.mode === 'half' && assistantOwnsFloor;
+      if (canUpload && !halfDuplexBlocked) void Promise.resolve(this.adapter.sendAudio(data, sampleRate)).catch(() => undefined);
+    }
 
     this.userAudioSampleRate = sampleRate;
     if (!this.state.activity.userSpeaking) {
       this.preRollAudio.push({ data: data.slice(), sampleRate });
-      if (this.preRollAudio.length > 3) this.preRollAudio.shift();
+      const preRollMs = tt.interruption.preRollMs;
+      const approxChunkMs = Math.max(1, Math.round((data.byteLength / 2 / sampleRate) * 1000));
+      const maxChunks = Math.max(2, Math.ceil(preRollMs / approxChunkMs) + 1);
+      while (this.preRollAudio.length > maxChunks) this.preRollAudio.shift();
       return;
     }
     this.pushUserAudioChunk(data, sampleRate);
@@ -401,6 +704,15 @@ export class VivoConversationClient {
     };
     this.events.emit('assistant.audio.chunk', payload);
     this.events.emit('response.delta', { ...base, audioChunk: data.slice(), sampleRate });
+
+    // Speaker-priority is symmetric: if the human already owns the floor,
+    // assistant audio is queued locally and may not cut them off.
+    if (normalizeTurnTaking(this.state.turnTaking).priority === 'speaker' && this.state.activity.userSpeaking) {
+      this.deferredAssistantAudio.push({ data: data.slice(), sampleRate, meta });
+      this.persistRecoveryCheckpointSoon();
+      return;
+    }
+
     this.audioEngine.beginAssistantSpeech(this.state.sessionId);
     void this.audioEngine.playPcm16(data, sampleRate);
   }
@@ -414,12 +726,18 @@ export class VivoConversationClient {
     this.assistantText += delta;
     this.events.emit('assistant.text.delta', { ...base, role: 'assistant', delta, text: this.assistantText });
     this.events.emit('response.delta', { ...base, textDelta: delta, text: this.assistantText });
+    this.persistRecoveryCheckpointSoon();
   }
 
   private handleAssistantTextFinal(text: string): void {
     this.ensureAssistantTurn();
     this.endThinking();
-    if (text) this.assistantText = text;
+
+    // Providers differ in what they call "final": some send the complete
+    // transcript, while others send only the last chunk. Never discard text
+    // already accumulated through assistant.text.delta.
+    this.assistantText = mergeFinalText(this.assistantText, text);
+
     const base = this.streamBase(this.assistantTurnId, this.responseId);
     if (!this.assistantTextFinalEmitted) {
       this.assistantTextFinalEmitted = true;
@@ -428,6 +746,7 @@ export class VivoConversationClient {
         language: this.state.context.language, dialect: this.state.context.dialect
       });
     }
+    this.persistRecoveryCheckpointSoon();
   }
 
   private handleUserTranscriptDelta(delta: string): void {
@@ -437,11 +756,14 @@ export class VivoConversationClient {
     if (!this.userTranscript) this.events.emit('user.transcript.started', base);
     this.userTranscript += delta;
     this.events.emit('user.transcript.delta', { ...base, role: 'user', delta, text: this.userTranscript });
+    this.persistRecoveryCheckpointSoon();
   }
 
   private handleUserTranscriptFinal(text: string): void {
     this.ensureUserTurn();
-    if (text) this.userTranscript = text;
+    // Same protection as assistant text: a provider may report the final
+    // callback as only the last STT chunk. Preserve the complete transcript.
+    this.userTranscript = mergeFinalText(this.userTranscript, text);
     const base = this.streamBase(this.userTurnId);
     this.events.emit('user.transcript.final', {
       ...base, role: 'user', text: this.userTranscript,
@@ -450,6 +772,203 @@ export class VivoConversationClient {
     if (this.userFinalizeTimer) clearTimeout(this.userFinalizeTimer);
     this.userFinalizeTimer = null;
     this.finalizeUserTurn(Date.now());
+  }
+
+
+  private handleKeyPassDetection(detection: KeyPassDetection): void {
+    const key = detection.key?.trim();
+    if (!key) return;
+    const definition = this.state.keyPass.find((item) => item.key === key);
+    const source = detection.source;
+    const now = Date.now();
+    if (source === 'user' && !this.userTurnId) this.ensureUserTurn(now);
+    if (source === 'assistant' && !this.assistantTurnId) this.ensureAssistantTurn(now);
+    const base = this.streamBase(source === 'user' ? this.userTurnId : this.assistantTurnId, source === 'assistant' ? this.responseId : null);
+    const payload = {
+      ...base,
+      key,
+      source,
+      text: detection.text?.trim() ?? '',
+      confidence: detection.confidence,
+      data: definition?.data === undefined ? undefined : structuredClone(definition.data)
+    };
+    this.events.emit('keypass.detected', payload);
+    if (!definition) { this.events.emit('keypass.ignored', { ...payload, reason: 'UNKNOWN_KEY' }); return; }
+    if (definition.source !== 'both' && definition.source !== source) {
+      this.events.emit('keypass.ignored', { ...payload, reason: 'SOURCE_NOT_ALLOWED' }); return;
+    }
+    if (definition.finalOnly !== false && detection.final === false) {
+      this.events.emit('keypass.ignored', { ...payload, reason: 'FINAL_REQUIRED' }); return;
+    }
+    const confidence = detection.confidence ?? 1;
+    if (confidence < (definition.minConfidence ?? 0.8)) {
+      this.events.emit('keypass.ignored', { ...payload, reason: 'BELOW_CONFIDENCE' }); return;
+    }
+    if (definition.once && this.keyPassMatchedOnce.has(key)) {
+      this.events.emit('keypass.ignored', { ...payload, reason: 'ONCE_ALREADY_MATCHED' }); return;
+    }
+    const previousAt = this.keyPassLastMatchedAt.get(key) ?? 0;
+    if (now - previousAt < (definition.cooldownMs ?? 1500)) {
+      this.events.emit('keypass.ignored', { ...payload, reason: 'COOLDOWN' }); return;
+    }
+    this.keyPassLastMatchedAt.set(key, now);
+    if (definition.once) this.keyPassMatchedOnce.add(key);
+    this.events.emit('keypass.matched', payload);
+    this.persistRecoveryCheckpointSoon();
+  }
+
+  private handleAssistantResponseComplete(): void {
+    if (this.deferredAssistantAudio.length > 0 || (normalizeTurnTaking(this.state.turnTaking).priority === 'speaker' && this.state.activity.userSpeaking)) {
+      this.assistantResponseCompletePending = true;
+      this.persistRecoveryCheckpointSoon();
+      return;
+    }
+    this.finalizeAssistantTurn(Date.now(), this.assistantInterrupted);
+  }
+
+  private bufferOfflineInput(data: Uint8Array, sampleRate: number): void {
+    const maxMs = this.config.reconnect?.maxQueuedInputMs ?? 8000;
+    const maxBytes = Math.max(32_768, Math.round(sampleRate * 2 * (maxMs / 1000)));
+    const copy = data.slice();
+    this.offlineInputQueue.push({ data: copy, sampleRate });
+    this.offlineInputBytes += copy.byteLength;
+    while (this.offlineInputBytes > maxBytes && this.offlineInputQueue.length > 1) {
+      const removed = this.offlineInputQueue.shift()!;
+      this.offlineInputBytes -= removed.data.byteLength;
+    }
+  }
+
+  private async flushOfflineInputQueue(): Promise<void> {
+    if (!this.state.connected || !this.offlineInputQueue.length) return;
+    const queued = this.offlineInputQueue.splice(0);
+    this.offlineInputBytes = 0;
+    for (const item of queued) {
+      if (!this.state.connected || this.intentionallyStopping) break;
+      await Promise.resolve(this.adapter.sendAudio(item.data, item.sampleRate)).catch(() => undefined);
+    }
+  }
+
+  private bufferInterruptionAudio(data: Uint8Array, sampleRate: number): void {
+    const tt = normalizeTurnTaking(this.state.turnTaking);
+    const maxMs = tt.interruption.preRollMs + tt.interruption.minSpeechMs + 1200;
+    const maxBytes = Math.max(16_384, Math.round(sampleRate * 2 * (maxMs / 1000)));
+    const copy = data.slice();
+    this.interruptionAudioBuffer.push({ data: copy, sampleRate });
+    this.interruptionAudioBytes += copy.byteLength;
+    while (this.interruptionAudioBytes > maxBytes && this.interruptionAudioBuffer.length > 1) {
+      const removed = this.interruptionAudioBuffer.shift()!;
+      this.interruptionAudioBytes -= removed.data.byteLength;
+    }
+  }
+
+  private resetInterruptionCandidate(): void {
+    this.interruptionCandidateStartedAt = null;
+    this.interruptionPeakLevel = 0;
+    this.interruptionDetectedEmitted = false;
+    this.interruptionAccepted = false;
+    this.interruptionBlockedForCurrentSpeech = false;
+    this.interruptionAudioBuffer = [];
+    this.interruptionAudioBytes = 0;
+  }
+
+  private flushDeferredAssistantPlayback(): void {
+    if (this.state.activity.userSpeaking || !this.state.connected || !this.deferredAssistantAudio.length || this.intentionallyStopping) return;
+    const pending = this.deferredAssistantAudio.splice(0);
+    this.audioEngine.beginAssistantSpeech(this.state.sessionId);
+    for (const item of pending) void this.audioEngine.playPcm16(item.data, item.sampleRate);
+    this.persistRecoveryCheckpointSoon();
+  }
+
+  private setFloor(owner: ConversationFloor['owner'], reason: string, at = Date.now()): void {
+    const previous = structuredClone(this.state.floor);
+    const current = createFloor(owner, this.state.turnTaking, owner === 'none' ? null : at);
+    if (previous.owner === current.owner && previous.priority === current.priority && previous.interruptible === current.interruptible) return;
+    this.patchState({ floor: current });
+    this.events.emit('floor.changed', { previous, current: structuredClone(current), reason, at });
+    this.persistRecoveryCheckpointSoon();
+  }
+
+  private handleConnectionLoss(reason: unknown): void {
+    if (this.intentionallyStopping) return;
+    if (!this.state.connected && (this.state.status === 'reconnecting' || this.reconnectTimer !== null)) return;
+    const at = Date.now();
+    // Keep the pre-finalization partial turn in memory for the next adapter
+    // transport. This allows capable adapters to actively continue a response
+    // that was cut by the network, while chatHistory still receives a durable
+    // interrupted checkpoint below.
+    this.restoredCheckpoint = this.buildRecoveryCheckpoint();
+    this.leaveListening(at);
+    this.patchState({ connected: false });
+
+    // Freeze visible partial turns at the exact point reached. They are added to
+    // chatHistory before reconnect so a fresh provider transport continues from
+    // the same semantic point instead of starting a new conversation.
+    if (this.state.activity.userSpeaking) this.finishUserSpeech(at);
+    if (this.userTurnId) this.finalizeUserTurn(at);
+    if (this.assistantTurnId) {
+      this.assistantInterrupted = true;
+      this.finalizeAssistantTurn(at, true);
+    }
+    this.audioEngine.stopOutput();
+    this.deferredAssistantAudio = [];
+    this.assistantResponseCompletePending = false;
+    this.resetInterruptionCandidate();
+    this.setFloor('none', 'connection-lost', at);
+    this.events.emit('connection.disconnected', { reason });
+    if (this.recoveryStore.config.retainOnDisconnect) {
+      this.persistRecoveryCheckpoint();
+    } else {
+      this.recoveryStore.clear();
+      this.patchState({ recovery: { ...this.state.recovery, restorable: false, lastCheckpointAt: null } }, false);
+      this.events.emit('session.recovery.cleared', { at });
+    }
+    this.scheduleReconnect(reason);
+  }
+
+  private buildRecoveryCheckpoint(): SessionRecoveryCheckpoint | null {
+    if (!this.state.sessionId || !this.conversationId || !this.recoveryStore.config.enabled) return null;
+    const persistPartial = this.recoveryStore.config.persistPartialTurns;
+    return {
+      version: 1,
+      savedAt: Date.now(),
+      sessionId: this.state.sessionId,
+      conversationId: this.conversationId,
+      sequence: this.streamSequence,
+      startedAt: this.state.startedAt,
+      status: this.state.status,
+      context: structuredClone(this.state.context),
+      chatHistory: structuredClone(this.state.chatHistory),
+      keyPass: structuredClone(this.state.keyPass),
+      turnTaking: structuredClone(this.state.turnTaking),
+      floor: structuredClone(this.state.floor),
+      partial: {
+        userTurnId: persistPartial ? this.userTurnId : null,
+        userTranscript: persistPartial ? this.userTranscript : '',
+        assistantTurnId: persistPartial ? this.assistantTurnId : null,
+        responseId: persistPartial ? this.responseId : null,
+        assistantText: persistPartial ? this.assistantText : '',
+        assistantInterrupted: persistPartial ? this.assistantInterrupted : false
+      }
+    };
+  }
+
+  private persistRecoveryCheckpoint(): void {
+    if (!this.recoveryStore.config.enabled || !this.isActive()) return;
+    // `retainOnDisconnect: false` explicitly opts out of durable recovery once
+    // transport is gone. In-memory reconnect may still proceed for this page.
+    if (!this.state.connected && !this.recoveryStore.config.retainOnDisconnect) return;
+    const checkpoint = this.buildRecoveryCheckpoint();
+    if (!checkpoint || !this.recoveryStore.save(checkpoint)) return;
+    this.patchState({ recovery: { enabled: true, restorable: true, lastCheckpointAt: checkpoint.savedAt, restored: this.state.recovery.restored } }, false);
+    this.events.emit('session.recovery.saved', { sessionId: checkpoint.sessionId, conversationId: checkpoint.conversationId, sequence: checkpoint.sequence, at: checkpoint.savedAt });
+  }
+
+  private persistRecoveryCheckpointSoon(): void {
+    if (!this.recoveryStore.config.enabled || !this.isActive() || this.checkpointTimer) return;
+    this.checkpointTimer = setTimeout(() => {
+      this.checkpointTimer = null;
+      this.persistRecoveryCheckpoint();
+    }, 120);
   }
 
   private startVideoProducer(stream: MediaStream): void {
@@ -473,7 +992,8 @@ export class VivoConversationClient {
     const cfg = this.config.reconnect!;
     if (!cfg.enabled || this.intentionallyStopping || this.reconnectTimer !== null) return;
     const attempt = this.state.reconnectAttempts + 1;
-    if (attempt > (cfg.maxAttempts ?? 5)) {
+    const maxAttempts = cfg.maxAttempts;
+    if (typeof maxAttempts === 'number' && Number.isFinite(maxAttempts) && attempt > maxAttempts) {
       this.fail(new VivoConversationError({
         code: 'RECONNECT_EXHAUSTED', message: 'Maximum reconnect attempts reached.',
         source: 'connection', recoverable: false, cause: reason
@@ -481,9 +1001,12 @@ export class VivoConversationClient {
       return;
     }
     const delay = Math.min((cfg.baseDelayMs ?? 500) * 2 ** (attempt - 1), cfg.maxDelayMs ?? 8000);
+    this.reconnectingFromAttempt = attempt;
     this.patchState({ status: 'reconnecting', reconnectAttempts: attempt });
-    this.events.emit('connection.reconnecting', { attempt, delayMs: delay });
+    this.events.emit('connection.reconnecting', { attempt, delayMs: delay, sessionId: this.state.sessionId, conversationId: this.conversationId, sequence: this.streamSequence });
+    this.persistRecoveryCheckpoint();
     this.reconnectTimer = window.setTimeout(async () => {
+      this.reconnectTimer = null;
       try { await this.connectAdapter(false); } catch (error) { this.scheduleReconnect(error); }
     }, delay);
   }
@@ -499,7 +1022,9 @@ export class VivoConversationClient {
         status: 'speaking',
         activity: { ...this.state.activity, assistantSpeaking: true, speakingStartedAt: this.speakingStartedAt }
       });
+      this.setFloor('assistant', 'assistant-speech-started', at);
       this.events.emit('speaking.started', { sessionId: this.state.sessionId, at });
+      this.persistRecoveryCheckpointSoon();
     });
 
     this.events.on('assistant.speech.ended', ({ at }) => {
@@ -508,6 +1033,8 @@ export class VivoConversationClient {
       this.speakingStartedAt = null;
       this.patchState({ activity: { ...this.state.activity, assistantSpeaking: false, speakingStartedAt: null } });
       this.events.emit('speaking.ended', { sessionId: this.state.sessionId, at, durationMs: Math.max(0, at - started) });
+      this.resetInterruptionCandidate();
+      this.vadAboveSince = null;
       if (this.assistantTurnId) {
         this.events.emit('assistant.audio.ended', { ...this.streamBase(this.assistantTurnId, this.responseId), durationMs: Math.max(0, at - started) });
         this.scheduleAssistantFinalize(at);
@@ -524,37 +1051,171 @@ export class VivoConversationClient {
 
   private updateVoiceActivity(level: number): void {
     const cfg = this.config.voiceActivity!;
-    if (!cfg.enabled || !this.isActive() || this.state.paused || !this.state.audio.enabled) return;
+    if (!cfg.enabled || !this.isActive() || this.state.paused || !this.state.audio.enabled || !this.state.connected) return;
     const now = Date.now();
     const threshold = cfg.threshold ?? 0.08;
+
     if (level >= threshold) {
       this.vadBelowSince = null;
       this.vadAboveSince ??= now;
+
+      if (this.state.activity.assistantSpeaking && !this.state.activity.userSpeaking) {
+        if (now - this.vadAboveSince >= (cfg.startHoldMs ?? 120)) this.evaluateInterruptionCandidate(now, level);
+        return;
+      }
+
       if (!this.state.activity.userSpeaking && now - this.vadAboveSince >= (cfg.startHoldMs ?? 120)) {
-        this.userSpeechStartedAt = now;
-        this.ensureUserTurn(now);
-        this.patchState({ activity: { ...this.state.activity, userSpeaking: true } });
-        this.events.emit('user.speech.started', { sessionId: this.state.sessionId, at: now });
-        this.events.emit('user.audio.started', this.streamBase(this.userTurnId));
-        for (const item of this.preRollAudio) this.pushUserAudioChunk(item.data, item.sampleRate);
-        this.preRollAudio = [];
-        if (this.state.activity.assistantSpeaking && this.config.duplex?.bargeIn) {
-          this.assistantInterrupted = true;
-          const base = this.streamBase(this.userTurnId);
-          this.events.emit('bargein.detected', { ...base, assistantTurnId: this.assistantTurnId, userTurnId: this.userTurnId });
-          this.events.emit('assistant.interrupted', { ...this.streamBase(this.assistantTurnId, this.responseId), assistantTurnId: this.assistantTurnId });
-          this.finalizeAssistantTurn(now, true);
-          this.audioEngine.stopOutput();
-          void Promise.resolve(this.adapter.interrupt?.()).catch(() => undefined);
-        }
+        this.startUserSpeech(this.vadAboveSince ?? now);
       }
       return;
     }
 
     this.vadAboveSince = null;
+    if (this.interruptionCandidateStartedAt !== null || this.interruptionBlockedForCurrentSpeech) {
+      const duration = this.interruptionCandidateStartedAt === null ? 0 : Math.max(0, now - this.interruptionCandidateStartedAt);
+      if (this.interruptionCandidateStartedAt !== null && !this.interruptionAccepted && !this.interruptionBlockedForCurrentSpeech) {
+        const confidence = this.computeInterruptionConfidence(duration, this.interruptionPeakLevel);
+        this.events.emit('interruption.rejected', {
+          ...this.streamBase(this.userTurnId), from: 'user', interrupted: 'assistant', priority: normalizeTurnTaking(this.state.turnTaking).priority,
+          reason: 'SPEECH_TOO_SHORT', speechDurationMs: duration, confidence
+        });
+      }
+      this.resetInterruptionCandidate();
+    }
+
     if (!this.state.activity.userSpeaking) return;
     this.vadBelowSince ??= now;
     if (now - this.vadBelowSince >= (cfg.endSilenceMs ?? 650)) this.finishUserSpeech(now);
+  }
+
+  private startUserSpeech(at = Date.now()): void {
+    if (this.state.activity.userSpeaking) return;
+    this.userSpeechStartedAt = at;
+    this.ensureUserTurn(at);
+    this.patchState({ activity: { ...this.state.activity, userSpeaking: true } });
+    this.setFloor('user', 'user-speech-started', at);
+    this.events.emit('user.speech.started', { sessionId: this.state.sessionId, at });
+    this.events.emit('user.audio.started', this.streamBase(this.userTurnId));
+    for (const item of this.preRollAudio) this.pushUserAudioChunk(item.data, item.sampleRate);
+    this.preRollAudio = [];
+    this.persistRecoveryCheckpointSoon();
+  }
+
+  private evaluateInterruptionCandidate(now: number, level: number): void {
+    const tt = normalizeTurnTaking(this.state.turnTaking);
+    const priority = tt.priority;
+    this.interruptionCandidateStartedAt ??= this.vadAboveSince ?? now;
+    this.interruptionPeakLevel = Math.max(this.interruptionPeakLevel, level);
+    const duration = Math.max(0, now - this.interruptionCandidateStartedAt);
+    const base = this.streamBase(this.userTurnId);
+
+    if (!this.interruptionDetectedEmitted) {
+      this.interruptionDetectedEmitted = true;
+      this.events.emit('interruption.detected', {
+        ...base, from: 'user', interrupted: 'assistant', priority, speechDurationMs: duration, inputLevel: level, outputLevel: this.state.audio.outputLevel
+      });
+    }
+
+    if (priority === 'speaker') {
+      if (!this.interruptionBlockedForCurrentSpeech) {
+        this.interruptionBlockedForCurrentSpeech = true;
+        this.events.emit('interruption.blocked', {
+          ...base, from: 'user', interrupted: 'assistant', priority, reason: 'SPEAKER_PRIORITY', speechDurationMs: duration
+        });
+      }
+      return;
+    }
+
+    if (!tt.interruption.enabled || this.config.duplex?.bargeIn === false) {
+      if (!this.interruptionBlockedForCurrentSpeech) {
+        this.interruptionBlockedForCurrentSpeech = true;
+        this.events.emit('interruption.rejected', {
+          ...base, from: 'user', interrupted: 'assistant', priority, reason: 'DISABLED', speechDurationMs: duration, confidence: 0
+        });
+      }
+      return;
+    }
+
+    if (duration < tt.interruption.minSpeechMs || this.interruptionAccepted || this.interruptionBlockedForCurrentSpeech) return;
+
+    const confidence = this.computeInterruptionConfidence(duration, this.interruptionPeakLevel);
+    this.events.emit('interruption.validating', {
+      ...base, from: 'user', interrupted: 'assistant', priority, speechDurationMs: duration, confidence,
+      inputLevel: this.interruptionPeakLevel, outputLevel: this.state.audio.outputLevel
+    });
+
+    if (tt.interruption.noiseGuard && this.interruptionPeakLevel < tt.interruption.minInputLevel) {
+      this.rejectInterruption('LOW_INPUT_LEVEL', duration, confidence);
+      return;
+    }
+
+    // This is intentionally a conservative heuristic, not an acoustic echo
+    // classifier. Browser echoCancellation remains the primary defence.
+    const possibleEcho = tt.interruption.echoGuard
+      && this.state.audio.outputLevel >= 0.08
+      && this.interruptionPeakLevel < Math.max(tt.interruption.minInputLevel, this.state.audio.outputLevel * 0.55);
+    if (possibleEcho) {
+      this.rejectInterruption('POSSIBLE_ECHO', duration, confidence);
+      return;
+    }
+
+    if (confidence < tt.interruption.minConfidence) {
+      this.rejectInterruption('LOW_CONFIDENCE', duration, confidence);
+      return;
+    }
+
+    this.acceptInterruption(now, duration, confidence);
+  }
+
+  private computeInterruptionConfidence(durationMs: number, peakLevel: number): number {
+    const tt = normalizeTurnTaking(this.state.turnTaking);
+    const durationScore = Math.min(1, durationMs / Math.max(1, tt.interruption.minSpeechMs));
+    const levelTarget = Math.max(tt.interruption.minInputLevel * 2, (this.config.voiceActivity?.threshold ?? 0.08) * 2);
+    const levelScore = Math.min(1, peakLevel / Math.max(0.01, levelTarget));
+    return Math.max(0, Math.min(1, durationScore * 0.58 + levelScore * 0.42));
+  }
+
+  private rejectInterruption(reason: 'LOW_CONFIDENCE' | 'POSSIBLE_ECHO' | 'LOW_INPUT_LEVEL', duration: number, confidence: number): void {
+    this.interruptionBlockedForCurrentSpeech = true;
+    this.events.emit('interruption.rejected', {
+      ...this.streamBase(this.userTurnId), from: 'user', interrupted: 'assistant', priority: normalizeTurnTaking(this.state.turnTaking).priority,
+      reason, speechDurationMs: duration, confidence
+    });
+  }
+
+  private acceptInterruption(now: number, duration: number, confidence: number): void {
+    if (this.interruptionAccepted) return;
+    this.interruptionAccepted = true;
+    const interruptedTurnId = this.assistantTurnId;
+    this.preRollAudio = [];
+    this.startUserSpeech(this.interruptionCandidateStartedAt ?? now);
+
+    // Deliver the buffered beginning only after the local policy accepts the
+    // interruption, preventing provider-side premature barge-in.
+    const buffered = this.interruptionAudioBuffer.splice(0);
+    this.interruptionAudioBytes = 0;
+    for (const item of buffered) {
+      if (this.state.connected) void Promise.resolve(this.adapter.sendAudio(item.data, item.sampleRate)).catch(() => undefined);
+      this.pushUserAudioChunk(item.data, item.sampleRate);
+    }
+    this.preRollAudio = [];
+
+    const base = this.streamBase(this.userTurnId);
+    this.events.emit('interruption.accepted', {
+      ...base, from: 'user', interrupted: 'assistant', priority: normalizeTurnTaking(this.state.turnTaking).priority,
+      speechDurationMs: duration, confidence, interruptedTurnId
+    });
+    this.events.emit('bargein.detected', { ...base, assistantTurnId: interruptedTurnId, userTurnId: this.userTurnId });
+
+    if (interruptedTurnId) {
+      this.assistantInterrupted = true;
+      this.events.emit('assistant.interrupted', { ...this.streamBase(interruptedTurnId, this.responseId), assistantTurnId: interruptedTurnId });
+      this.finalizeAssistantTurn(now, true);
+    }
+    this.audioEngine.stopOutput();
+    void Promise.resolve(this.adapter.interrupt?.()).catch(() => undefined);
+    this.setFloor('user', 'validated-interruption', now);
+    this.persistRecoveryCheckpoint();
   }
 
   private finishUserSpeech(at = Date.now()): void {
@@ -568,7 +1229,13 @@ export class VivoConversationClient {
     this.patchState({ activity: { ...this.state.activity, userSpeaking: false } });
     this.events.emit('user.speech.ended', { sessionId: this.state.sessionId, at, durationMs: Math.max(0, at - started) });
     this.emitUserAudioFinal(at);
+    this.resetInterruptionCandidate();
     this.beginThinking(at);
+    this.flushDeferredAssistantPlayback();
+    if (this.assistantResponseCompletePending && !this.state.activity.assistantSpeaking && this.deferredAssistantAudio.length === 0) {
+      this.assistantResponseCompletePending = false;
+      this.finalizeAssistantTurn(at, this.assistantInterrupted);
+    }
     if (this.userFinalizeTimer) clearTimeout(this.userFinalizeTimer);
     this.userFinalizeTimer = setTimeout(() => this.finalizeUserTurn(Date.now()), 500);
   }
@@ -658,6 +1325,7 @@ export class VivoConversationClient {
       ...this.streamBase(id), role: 'user', startedAt, completedAt: at, durationMs: Math.max(0, at - startedAt),
       text: this.userTranscript || undefined, audio
     });
+    if (this.userTranscript.trim()) this.appendHistoryFromTurn('user', this.userTranscript, id, at, false);
     this.userTurnId = null;
     this.userTurnStartedAt = null;
     this.userTranscript = '';
@@ -689,6 +1357,7 @@ export class VivoConversationClient {
       ...base, text: this.assistantText, audio: finalAudio, startedAt, completedAt: at,
       durationMs: Math.max(0, at - startedAt), interrupted
     });
+    if (this.assistantText.trim()) this.appendHistoryFromTurn('assistant', this.assistantText, id, at, interrupted);
     this.assistantTurnId = null;
     this.responseId = null;
     this.assistantTurnStartedAt = null;
@@ -696,6 +1365,19 @@ export class VivoConversationClient {
     this.assistantAudioChunks = [];
     this.assistantAudioBytes = 0;
     this.assistantInterrupted = false;
+    this.deferredAssistantAudio = [];
+    this.assistantResponseCompletePending = false;
+    this.persistRecoveryCheckpointSoon();
+  }
+
+  private appendHistoryFromTurn(role: 'user' | 'assistant', content: string, turnId: string, timestamp: number, interrupted: boolean): void {
+    const item = createChatHistoryEntry({ role, content, turnId, timestamp, interrupted: interrupted || undefined });
+    // Avoid accidental duplicate provider finalization for the same live turn.
+    if (this.state.chatHistory.some((entry) => entry.turnId === turnId && entry.role === role)) return;
+    const next = [...this.state.chatHistory, item];
+    this.patchState({ chatHistory: next });
+    this.events.emit('history.item.added', { item: structuredClone(item), chatHistory: structuredClone(next) });
+    this.events.emit('history.changed', { chatHistory: structuredClone(next) });
   }
 
   private scheduleAssistantFinalize(at: number): void {
@@ -707,6 +1389,7 @@ export class VivoConversationClient {
     if (!this.state.connected || this.intentionallyStopping || this.state.paused) return;
     this.leaveListening(at);
     this.patchState({ status: 'thinking' });
+    this.setFloor('none', 'thinking', at);
     this.events.emit('thinking.started', this.streamBase(this.userTurnId));
   }
 
@@ -727,6 +1410,7 @@ export class VivoConversationClient {
       status: 'listening',
       activity: { ...this.state.activity, listening: true, listeningStartedAt: at, assistantSpeaking: false, speakingStartedAt: null }
     });
+    this.setFloor('user', 'listening', at);
     this.events.emit('listening.started', { sessionId: this.state.sessionId, at });
   }
 
@@ -749,17 +1433,20 @@ export class VivoConversationClient {
     };
   }
 
-  private resetStreaming(sessionId: string): void {
+  private resetStreaming(sessionId: string, conversationId?: string, sequence = 0): void {
     this.clearFinalizeTimers();
-    this.conversationId = uid('conv');
-    this.streamSequence = 0;
+    this.conversationId = conversationId ?? uid('conv');
+    this.streamSequence = sequence;
     this.userTurnId = null; this.assistantTurnId = null; this.responseId = null;
     this.userTurnStartedAt = null; this.assistantTurnStartedAt = null;
     this.assistantText = ''; this.userTranscript = '';
     this.assistantAudioChunks = []; this.userAudioChunks = []; this.preRollAudio = [];
+    this.offlineInputQueue = []; this.offlineInputBytes = 0;
     this.assistantAudioBytes = 0; this.userAudioBytes = 0;
     this.assistantAudioTruncated = false; this.userAudioTruncated = false;
     this.assistantAudioStarted = false; this.assistantTextFinalEmitted = false; this.assistantAudioFinalEmitted = false;
+    this.assistantResponseCompletePending = false; this.deferredAssistantAudio = [];
+    this.resetInterruptionCandidate();
     void sessionId;
   }
 
@@ -787,7 +1474,11 @@ export class VivoConversationClient {
       ...config,
       mode,
       context: normalizeConversationContext(config.context),
-      reconnect: { enabled: true, maxAttempts: 5, baseDelayMs: 500, maxDelayMs: 8000, ...config.reconnect },
+      chatHistory: normalizeChatHistory(config.chatHistory),
+      keyPass: normalizeKeyPass(config.keyPass),
+      turnTaking: normalizeTurnTaking(config.turnTaking),
+      sessionPersistence: config.sessionPersistence,
+      reconnect: { enabled: true, maxAttempts: null, baseDelayMs: 500, maxDelayMs: 15000, queueInputWhileDisconnected: true, maxQueuedInputMs: 8000, ...config.reconnect },
       voiceActivity: { enabled: true, threshold: 0.08, startHoldMs: 120, endSilenceMs: 650, ...config.voiceActivity },
       duplex: { mode: 'full', bargeIn: true, ...config.duplex },
       streaming: { emitUserAudioChunks: true, collectFinalAudio: true, maxBufferedAudioBytes: 16 * 1024 * 1024, ...config.streaming },
@@ -812,6 +1503,11 @@ export class VivoConversationClient {
     return {
       sessionId: null, mode, status: 'idle', initialized: false, connected: false,
       paused: false, startedAt: null, endedAt: null, reconnectAttempts: 0, context: normalizeConversationContext(this.config.context),
+      chatHistory: normalizeChatHistory(this.config.chatHistory),
+      keyPass: normalizeKeyPass(this.config.keyPass),
+      turnTaking: normalizeTurnTaking(this.config.turnTaking),
+      floor: createFloor('none', this.config.turnTaking ?? {}, null),
+      recovery: { enabled: this.recoveryStore.isAvailable(), restorable: this.recoveryStore.load() !== null, lastCheckpointAt: null, restored: false },
       activity: { listening: false, assistantSpeaking: false, userSpeaking: false, listeningStartedAt: null, speakingStartedAt: null },
       audio: { enabled: false, inputLevel: 0, outputLevel: 0 },
       video: { enabled: false, width: this.config.video?.width ?? 480, height: this.config.video?.height ?? 270 }

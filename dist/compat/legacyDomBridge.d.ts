@@ -4,8 +4,13 @@ export interface LegacyDomBridgeOptions {
     prefix?: string;
 }
 /**
- * Mirrors Vivo typed events as browser CustomEvents for non-module/legacy integrations.
- * Defaults to `vivo:*`, e.g. vivo:listening-started and vivo:speaking-ended.
+ * Mirrors every typed Vivo SDK event as a browser CustomEvent.
+ * Dots are converted to hyphens:
+ * `assistant.text.final` -> `vivo:assistant-text-final`
+ * `keypass.matched` -> `vivo:keypass-matched`
+ *
+ * This keeps non-module and embedded integrations aligned with the complete
+ * typed event surface without maintaining a second hand-written event list.
  */
 export declare function enableLegacyDomBridge(client: VivoConversationClient, options?: LegacyDomBridgeOptions): () => void;
 //# sourceMappingURL=legacyDomBridge.d.ts.map

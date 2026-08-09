@@ -1,6 +1,75 @@
 import type { ConversationAdapter } from './adapters/ConversationAdapter.js';
 export type ConversationMode = 'audio' | 'video';
 export type SpeakerRole = 'assistant' | 'interviewer' | 'coach' | 'host' | 'custom';
+export type ConversationRole = 'user' | 'assistant' | 'system';
+export interface ChatHistoryEntry {
+    /** Stable application/library message identifier. */
+    id: string;
+    /** Conversation author. */
+    role: ConversationRole;
+    /** Final text content for this interaction. */
+    content: string;
+    /** Vivo turn identifier when the item originated from a live turn. */
+    turnId?: string;
+    /** Unix timestamp in milliseconds. */
+    timestamp: number;
+    /** True when an assistant turn was interrupted by barge-in. */
+    interrupted?: boolean;
+    /** Application-defined values preserved across resume. */
+    metadata?: Record<string, string | number | boolean | null>;
+}
+export type ChatHistoryInputEntry = Omit<ChatHistoryEntry, 'id' | 'timestamp'> & Partial<Pick<ChatHistoryEntry, 'id' | 'timestamp'>>;
+/** Input accepted from applications; id/timestamp are generated when omitted. */
+export type ChatHistoryInput = ChatHistoryInputEntry[];
+/** Normalized ordered interaction array returned by Vivo. */
+export type ChatHistory = ChatHistoryEntry[];
+/** Select a previous item; the selected item is included and the live session continues after it. */
+export interface ChatHistoryResumePoint {
+    index?: number;
+    id?: string;
+    turnId?: string;
+}
+export type KeyPassSource = 'user' | 'assistant' | 'both';
+/**
+ * Semantic interaction rule. The application owns `key`; `prompt` explains
+ * to the realtime model when that key should be emitted.
+ */
+export interface KeyPassDefinition<T = unknown> {
+    key: string;
+    prompt: string;
+    /** Which side of the conversation may satisfy this rule. Default: both. */
+    source?: KeyPassSource;
+    /** Only accept detections based on a completed/final semantic decision. Default: true. */
+    finalOnly?: boolean;
+    /** Minimum provider/model confidence from 0..1. Default: 0.8. */
+    minConfidence?: number;
+    /** Suppress repeated matches for this key during this period. Default: 1500ms. */
+    cooldownMs?: number;
+    /** Match at most once per live session. Default: false. */
+    once?: boolean;
+    /** Application-owned payload returned unchanged with keypass.matched. */
+    data?: T;
+}
+export type KeyPassInput = KeyPassDefinition[];
+export interface KeyPassDetection {
+    key: string;
+    source: 'user' | 'assistant';
+    /** Evidence text associated with the semantic decision when available. */
+    text?: string;
+    confidence?: number;
+    /** Adapter should set true for a completed semantic decision. */
+    final?: boolean;
+}
+export interface KeyPassEventPayload<T = unknown> extends StreamBasePayload {
+    key: string;
+    source: 'user' | 'assistant';
+    text: string;
+    confidence?: number;
+    data?: T;
+}
+export interface KeyPassIgnoredPayload extends KeyPassEventPayload {
+    reason: 'UNKNOWN_KEY' | 'SOURCE_NOT_ALLOWED' | 'BELOW_CONFIDENCE' | 'FINAL_REQUIRED' | 'COOLDOWN' | 'ONCE_ALREADY_MATCHED';
+}
 export interface SpeakerProfile {
     /** Semantic role Vivo should use during this conversation. */
     role?: SpeakerRole;
@@ -38,13 +107,26 @@ export interface ConversationContext {
 export interface SessionStartOptions {
     /** Overrides the default client context only for this session. */
     context?: ConversationContext;
+    /** Previous ordered interactions to restore for this session. */
+    chatHistory?: ChatHistoryInput;
+    /** Optional point in chatHistory to resume after. */
+    resumeFrom?: ChatHistoryResumePoint;
+    /** Semantic interaction keys for this session; overrides the client defaults. */
+    keyPass?: KeyPassInput;
+    /** Optional turn-taking policy override for this session. */
+    turnTaking?: TurnTakingConfig;
 }
 export type ConversationStatus = 'idle' | 'initializing' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'paused' | 'reconnecting' | 'ended' | 'error';
 export interface ReconnectConfig {
     enabled?: boolean;
-    maxAttempts?: number;
+    /** Maximum retries; null means keep the live session recoverable until explicitly ended. Default null. */
+    maxAttempts?: number | null;
     baseDelayMs?: number;
     maxDelayMs?: number;
+    /** Buffer microphone PCM during short network outages. Default true. */
+    queueInputWhileDisconnected?: boolean;
+    /** Safety limit for queued microphone audio while reconnecting. Default 8000ms. */
+    maxQueuedInputMs?: number;
 }
 export interface AudioConfig {
     enabled?: boolean;
@@ -79,6 +161,79 @@ export interface DuplexConfig {
     /** Stop locally queued assistant audio when human speech begins. */
     bargeIn?: boolean;
 }
+export type TurnTakingPriority = 'speaker' | 'listener' | 'balanced';
+export type ConversationFloorOwner = 'user' | 'assistant' | 'none';
+export interface InterruptionConfig {
+    /** Enable validated human interruption while the assistant is speaking. Default true. */
+    enabled?: boolean;
+    /** Continuous speech required before an interruption can be accepted. */
+    minSpeechMs?: number;
+    /** Minimum heuristic validation score from 0..1. */
+    minConfidence?: number;
+    /** Minimum normalized microphone level considered meaningful speech. */
+    minInputLevel?: number;
+    /** Use output/input level comparison plus browser echo cancellation as an echo guard. */
+    echoGuard?: boolean;
+    /** Reject short/weak transients before interrupting. */
+    noiseGuard?: boolean;
+    /** Milliseconds of microphone audio retained before a validated interruption. */
+    preRollMs?: number;
+    /** Small fade/stop window exposed to consumers; local playback stops immediately in the core. */
+    fadeOutMs?: number;
+}
+export interface TurnTakingConfig {
+    /**
+     * speaker: current speaker owns the floor until completion.
+     * listener: listener may interrupt after lightweight validation.
+     * balanced: listener may interrupt after stricter validation.
+     */
+    priority?: TurnTakingPriority;
+    interruption?: InterruptionConfig;
+}
+export interface ConversationFloor {
+    owner: ConversationFloorOwner;
+    priority: TurnTakingPriority;
+    interruptible: boolean;
+    since: number | null;
+}
+export interface SessionPersistenceConfig {
+    /** Browser recovery checkpoints. Default true. */
+    enabled?: boolean;
+    /** Compact cookie containing only the recovery pointer/checkpoint ids. */
+    cookieName?: string;
+    /** Full JSON recovery checkpoint key in Web Storage. */
+    storageKey?: string;
+    /** localStorage survives reload/browser restart; sessionStorage survives reload in the same tab. */
+    storage?: 'localStorage' | 'sessionStorage';
+    /** Cookie lifetime. Default 24 hours. */
+    maxAgeSeconds?: number;
+    /** Restore data is retained after an unexpected disconnect. Default true. */
+    retainOnDisconnect?: boolean;
+    /** Persist partial text/turn metadata while streaming. Default true. */
+    persistPartialTurns?: boolean;
+}
+export interface SessionRecoveryCheckpoint {
+    version: 1;
+    savedAt: number;
+    sessionId: string;
+    conversationId: string;
+    sequence: number;
+    startedAt: number | null;
+    status: ConversationStatus;
+    context: ConversationContext;
+    chatHistory: ChatHistory;
+    keyPass: KeyPassDefinition[];
+    turnTaking: TurnTakingConfig;
+    floor: ConversationFloor;
+    partial: {
+        userTurnId: string | null;
+        userTranscript: string;
+        assistantTurnId: string | null;
+        responseId: string | null;
+        assistantText: string;
+        assistantInterrupted: boolean;
+    };
+}
 export interface VivoConversationConfig {
     mode?: ConversationMode;
     audio?: AudioConfig;
@@ -86,10 +241,18 @@ export interface VivoConversationConfig {
     reconnect?: ReconnectConfig;
     voiceActivity?: VoiceActivityConfig;
     duplex?: DuplexConfig;
+    /** Conversation floor/interruptibility policy. */
+    turnTaking?: TurnTakingConfig;
+    /** Browser session recovery using a compact cookie + Web Storage checkpoint. */
+    sessionPersistence?: SessionPersistenceConfig;
     streaming?: StreamingConfig;
     adapter?: ConversationAdapter;
     /** Default structured context used by every session unless overridden at start(). */
     context?: ConversationContext;
+    /** Default ordered interaction history restored for each session unless start() overrides it. */
+    chatHistory?: ChatHistoryInput;
+    /** Semantic interaction rules. Each rule is a developer key plus a prompt describing when it matches. */
+    keyPass?: KeyPassInput;
 }
 export interface MediaDeviceSet {
     microphones: MediaDeviceInfo[];
@@ -107,6 +270,16 @@ export interface ConversationState {
     endedAt: number | null;
     reconnectAttempts: number;
     context: ConversationContext;
+    chatHistory: ChatHistory;
+    keyPass: KeyPassDefinition[];
+    turnTaking: TurnTakingConfig;
+    floor: ConversationFloor;
+    recovery: {
+        enabled: boolean;
+        restorable: boolean;
+        lastCheckpointAt: number | null;
+        restored: boolean;
+    };
     activity: {
         listening: boolean;
         assistantSpeaking: boolean;
@@ -127,7 +300,6 @@ export interface ConversationState {
         height: number;
     };
 }
-export type ConversationRole = 'user' | 'assistant' | 'system';
 export type AudioFormat = 'pcm16' | 'wav' | 'mp3' | 'opus' | 'unknown';
 export interface StreamingConfig {
     /** Emit microphone PCM chunks to user.audio.chunk. Default true. */
@@ -226,22 +398,65 @@ export interface ConversationEventMap {
         sessionId: string;
         context: ConversationContext;
         systemPrompt: string;
+        chatHistory: ChatHistory;
+        keyPass: KeyPassDefinition[];
+        turnTaking: TurnTakingConfig;
     };
     'session.started': {
         sessionId: string;
         startedAt: number;
         context: ConversationContext;
+        chatHistory: ChatHistory;
+        keyPass: KeyPassDefinition[];
+        turnTaking: TurnTakingConfig;
     };
     'context.changed': {
         context: ConversationContext;
         systemPrompt: string;
     };
+    'history.changed': {
+        chatHistory: ChatHistory;
+    };
+    'history.item.added': {
+        item: ChatHistoryEntry;
+        chatHistory: ChatHistory;
+    };
+    'history.cleared': {
+        chatHistory: ChatHistory;
+    };
+    'keypass.changed': {
+        keyPass: KeyPassDefinition[];
+    };
+    'keypass.detected': KeyPassEventPayload;
+    'keypass.matched': KeyPassEventPayload;
+    'keypass.ignored': KeyPassIgnoredPayload;
     'session.paused': {
         sessionId: string | null;
         at: number;
     };
     'session.resumed': {
         sessionId: string | null;
+        at: number;
+    };
+    'session.recovery.saved': {
+        sessionId: string | null;
+        conversationId: string | null;
+        sequence: number;
+        at: number;
+    };
+    'session.recovery.available': {
+        sessionId: string;
+        conversationId: string;
+        sequence: number;
+        savedAt: number;
+    };
+    'session.recovery.restored': {
+        sessionId: string;
+        conversationId: string;
+        sequence: number;
+        savedAt: number;
+    };
+    'session.recovery.cleared': {
         at: number;
     };
     'session.ended': {
@@ -258,6 +473,15 @@ export interface ConversationEventMap {
     'connection.reconnecting': {
         attempt: number;
         delayMs: number;
+        sessionId: string | null;
+        conversationId: string | null;
+        sequence: number;
+    };
+    'connection.resumed': {
+        sessionId: string | null;
+        conversationId: string | null;
+        attempt: number;
+        sequence: number;
     };
     'connection.disconnected': {
         reason?: unknown;
@@ -314,6 +538,57 @@ export interface ConversationEventMap {
     'turn.interrupted': TurnPayload;
     'response.delta': ResponseDeltaPayload;
     'response.completed': ResponseCompletedPayload;
+    'floor.changed': {
+        previous: ConversationFloor;
+        current: ConversationFloor;
+        reason: string;
+        at: number;
+    };
+    'turntaking.priority.changed': {
+        previous: TurnTakingPriority;
+        current: TurnTakingPriority;
+        at: number;
+    };
+    'interruption.detected': StreamBasePayload & {
+        from: 'user';
+        interrupted: 'assistant';
+        priority: TurnTakingPriority;
+        speechDurationMs: number;
+        inputLevel: number;
+        outputLevel: number;
+    };
+    'interruption.validating': StreamBasePayload & {
+        from: 'user';
+        interrupted: 'assistant';
+        priority: TurnTakingPriority;
+        speechDurationMs: number;
+        confidence: number;
+        inputLevel: number;
+        outputLevel: number;
+    };
+    'interruption.accepted': StreamBasePayload & {
+        from: 'user';
+        interrupted: 'assistant';
+        priority: TurnTakingPriority;
+        speechDurationMs: number;
+        confidence: number;
+        interruptedTurnId: string | null;
+    };
+    'interruption.rejected': StreamBasePayload & {
+        from: 'user';
+        interrupted: 'assistant';
+        priority: TurnTakingPriority;
+        reason: 'SPEECH_TOO_SHORT' | 'LOW_CONFIDENCE' | 'POSSIBLE_ECHO' | 'LOW_INPUT_LEVEL' | 'DISABLED';
+        speechDurationMs: number;
+        confidence: number;
+    };
+    'interruption.blocked': StreamBasePayload & {
+        from: 'user';
+        interrupted: 'assistant';
+        priority: TurnTakingPriority;
+        reason: 'SPEAKER_PRIORITY';
+        speechDurationMs: number;
+    };
     'bargein.detected': StreamBasePayload & {
         assistantTurnId: string | null;
         userTurnId: string | null;

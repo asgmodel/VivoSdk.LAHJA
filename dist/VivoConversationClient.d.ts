@@ -1,10 +1,11 @@
-import type { ConversationEventMap, ConversationContext, ConversationState, EventName, MediaDeviceSet, SessionStartOptions, VivoConversationConfig, VivoStreamEvent } from './types.js';
+import type { ChatHistory, ChatHistoryEntry, ChatHistoryInputEntry, ChatHistoryInput, KeyPassDefinition, KeyPassInput, ConversationEventMap, ConversationContext, ConversationState, EventName, MediaDeviceSet, SessionStartOptions, VivoConversationConfig, VivoStreamEvent, TurnTakingConfig, TurnTakingPriority } from './types.js';
 export declare class VivoConversationClient {
     private readonly events;
     private readonly media;
     private readonly audioEngine;
     private readonly videoProducer;
     private readonly adapter;
+    private readonly recoveryStore;
     private config;
     private destroyed;
     private intentionallyStopping;
@@ -38,6 +39,25 @@ export declare class VivoConversationClient {
     private assistantAudioFinalEmitted;
     private assistantFinalizeTimer;
     private userFinalizeTimer;
+    private keyPassLastMatchedAt;
+    private keyPassMatchedOnce;
+    private interruptionCandidateStartedAt;
+    private interruptionPeakLevel;
+    private interruptionDetectedEmitted;
+    private interruptionAccepted;
+    private interruptionBlockedForCurrentSpeech;
+    private interruptionAudioBuffer;
+    private interruptionAudioBytes;
+    private offlineInputQueue;
+    private offlineInputBytes;
+    private deferredAssistantAudio;
+    private assistantResponseCompletePending;
+    private checkpointTimer;
+    private restoredCheckpoint;
+    private reconnectingFromAttempt;
+    private readonly pageHideHandler;
+    private readonly offlineHandler;
+    private readonly onlineHandler;
     private state;
     constructor(config: VivoConversationConfig);
     readonly session: {
@@ -45,6 +65,10 @@ export declare class VivoConversationClient {
         end: (reason?: string) => Promise<void>;
         pause: () => void;
         resume: () => void;
+        /** Restore the most recent unexpected browser/network checkpoint. */
+        restore: () => Promise<void>;
+        hasRecovery: () => boolean;
+        clearRecovery: () => void;
     };
     readonly microphone: {
         enable: () => Promise<void>;
@@ -62,6 +86,24 @@ export declare class VivoConversationClient {
     readonly devices: {
         list: () => Promise<MediaDeviceSet>;
     };
+    readonly history: {
+        get: () => readonly ChatHistoryEntry[];
+        set: (chatHistory: ChatHistoryInput) => void;
+        append: (item: ChatHistoryInputEntry) => ChatHistoryEntry;
+        clear: () => void;
+    };
+    /** Conversation-floor and interruption policy. May be changed during a live session. */
+    readonly turnTaking: {
+        get: () => Readonly<TurnTakingConfig>;
+        set: (config: TurnTakingConfig) => void;
+        setPriority: (priority: TurnTakingPriority) => void;
+    };
+    /** Manage default KeyPass semantic interaction rules between sessions. */
+    readonly keyPass: {
+        get: () => readonly KeyPassDefinition<unknown>[];
+        set: (definitions: KeyPassInput) => void;
+        clear: () => void;
+    };
     initialize(): Promise<void>;
     start(options?: SessionStartOptions): Promise<void>;
     end(reason?: string): Promise<void>;
@@ -76,6 +118,19 @@ export declare class VivoConversationClient {
     setContext(context: ConversationContext): void;
     getContext(): Readonly<ConversationContext>;
     getSystemPrompt(): string;
+    getChatHistory(): Readonly<ChatHistory>;
+    setChatHistory(chatHistory: ChatHistoryInput): void;
+    appendChatHistory(item: ChatHistoryInputEntry): ChatHistoryEntry;
+    clearChatHistory(): void;
+    getKeyPass(): Readonly<KeyPassDefinition[]>;
+    setKeyPass(definitions: KeyPassInput): void;
+    clearKeyPass(): void;
+    getTurnTaking(): Readonly<TurnTakingConfig>;
+    setTurnTaking(config: TurnTakingConfig): void;
+    setTurnTakingPriority(priority: TurnTakingPriority): void;
+    hasPersistedSession(): boolean;
+    clearPersistedSession(): void;
+    restorePersistedSession(): Promise<void>;
     showVivo(options: Omit<import('./ui/VivoConversationUI.js').VivoComponentOptions, 'client'>): Promise<import('./ui/VivoConversationUI.js').VivoComponent>;
     getState(): Readonly<ConversationState>;
     getStream(): MediaStream | null;
@@ -95,11 +150,28 @@ export declare class VivoConversationClient {
     private handleAssistantTextFinal;
     private handleUserTranscriptDelta;
     private handleUserTranscriptFinal;
+    private handleKeyPassDetection;
+    private handleAssistantResponseComplete;
+    private bufferOfflineInput;
+    private flushOfflineInputQueue;
+    private bufferInterruptionAudio;
+    private resetInterruptionCandidate;
+    private flushDeferredAssistantPlayback;
+    private setFloor;
+    private handleConnectionLoss;
+    private buildRecoveryCheckpoint;
+    private persistRecoveryCheckpoint;
+    private persistRecoveryCheckpointSoon;
     private startVideoProducer;
     private restartMedia;
     private scheduleReconnect;
     private bindInternalEvents;
     private updateVoiceActivity;
+    private startUserSpeech;
+    private evaluateInterruptionCandidate;
+    private computeInterruptionConfidence;
+    private rejectInterruption;
+    private acceptInterruption;
     private finishUserSpeech;
     private ensureUserTurn;
     private ensureAssistantTurn;
@@ -109,6 +181,7 @@ export declare class VivoConversationClient {
     private emitAssistantAudioFinal;
     private finalizeUserTurn;
     private finalizeAssistantTurn;
+    private appendHistoryFromTurn;
     private scheduleAssistantFinalize;
     private beginThinking;
     private endThinking;

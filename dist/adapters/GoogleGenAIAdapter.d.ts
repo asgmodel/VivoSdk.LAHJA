@@ -6,7 +6,15 @@ export interface GoogleGenAILivePart {
         mimeType?: string;
     };
 }
+export interface GoogleGenAIFunctionCall {
+    id?: string;
+    name?: string;
+    args?: Record<string, unknown>;
+}
 export interface GoogleGenAILiveMessage {
+    toolCall?: {
+        functionCalls?: GoogleGenAIFunctionCall[];
+    };
     serverContent?: {
         modelTurn?: {
             parts?: GoogleGenAILivePart[];
@@ -24,6 +32,23 @@ export interface GoogleGenAILiveMessage {
     };
 }
 export interface GoogleGenAISession {
+    /** Supported by Google Live sessions for restoring previous text turns. */
+    sendClientContent?(input: {
+        turns: Array<{
+            role: 'user' | 'model';
+            parts: Array<{
+                text: string;
+            }>;
+        }>;
+        turnComplete: boolean;
+    }): void | Promise<void>;
+    sendToolResponse?(input: {
+        functionResponses: Array<{
+            id?: string;
+            name: string;
+            response: Record<string, unknown>;
+        }>;
+    }): void | Promise<void>;
     sendRealtimeInput(input: {
         audio?: {
             data: string;
@@ -57,6 +82,12 @@ export interface GoogleGenAIAdapterConfig {
     systemInstruction?: string;
     /** Enable provider input/output transcription when supported. Default true. */
     transcription?: boolean;
+    /**
+     * How previous chatHistory is restored.
+     * prompt (default): append a structured transcript to systemInstruction for maximum compatibility.
+     * clientContent: use Google's sendClientContent previous turns API.
+     */
+    historyMode?: 'prompt' | 'clientContent';
 }
 /**
  * Adapter for an already-created @google/genai compatible client.

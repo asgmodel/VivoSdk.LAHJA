@@ -1,4 +1,4 @@
-import type { ConversationContext, ConversationMode } from '../types.js';
+import type { ChatHistory, ConversationContext, ConversationMode, KeyPassDefinition, KeyPassDetection, SessionRecoveryCheckpoint, TurnTakingConfig } from '../types.js';
 
 export interface AdapterAudioMeta {
   mimeType?: string;
@@ -20,6 +20,8 @@ export interface AdapterCallbacks {
   onUserTranscriptFinal?(text: string): void;
   /** Optional provider signal that the current assistant response is complete. */
   onResponseComplete?(): void;
+  /** Semantic KeyPass decision returned by a provider/model tool channel. */
+  onKeyPass?(detection: KeyPassDetection): void;
   onClose(reason?: unknown): void;
   onError(error: unknown): void;
 }
@@ -32,6 +34,14 @@ export interface AdapterConnectContext {
     context: ConversationContext;
     /** Final provider-ready instruction generated from the structured context. */
     systemPrompt: string;
+    /** Ordered previous interactions for resumable conversations. */
+    chatHistory: ChatHistory;
+    /** Semantic interaction definitions for this live session. */
+    keyPass?: KeyPassDefinition[];
+    /** Current turn-taking/floor policy. */
+    turnTaking?: TurnTakingConfig;
+    /** Recovery metadata when reconnecting or restoring a browser checkpoint. */
+    recovery?: SessionRecoveryCheckpoint | null;
   };
 }
 
