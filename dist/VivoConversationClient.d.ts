@@ -1,9 +1,10 @@
-import type { ChatHistory, ChatHistoryEntry, ChatHistoryInputEntry, ChatHistoryInput, KeyPassDefinition, KeyPassInput, ConversationEventMap, ConversationContext, ConversationState, EventName, MediaDeviceSet, SessionStartOptions, VivoConversationConfig, VivoStreamEvent, TurnTakingConfig, TurnTakingPriority } from './types.js';
+import type { ChatHistory, ChatHistoryEntry, ChatHistoryInputEntry, ChatHistoryInput, KeyPassDefinition, KeyPassInput, ConversationEventMap, ConversationContext, ConversationState, EventName, MediaDeviceSet, SessionStartOptions, ScreenCaptureOptions, ScreenCaptureRegion, VivoConversationConfig, VivoStreamEvent, TurnTakingConfig, TurnTakingPriority } from './types.js';
 export declare class VivoConversationClient {
     private readonly events;
     private readonly media;
     private readonly audioEngine;
     private readonly videoProducer;
+    private readonly screenCapture;
     private readonly adapter;
     private readonly recoveryStore;
     private config;
@@ -82,6 +83,15 @@ export declare class VivoConversationClient {
         toggle: () => Promise<void>;
         switch: () => Promise<void>;
         setDevice: (deviceId: string) => Promise<void>;
+    };
+    /** Optional display video for questions about the user's screen. */
+    readonly screen: {
+        isSupported: () => boolean;
+        getStatus: () => import("./types.js").ScreenCaptureStatus;
+        getStream: () => MediaStream | null;
+        start: (options?: ScreenCaptureOptions) => Promise<void>;
+        share: (region?: ScreenCaptureRegion) => void;
+        stop: () => void;
     };
     readonly devices: {
         list: () => Promise<MediaDeviceSet>;
@@ -162,6 +172,7 @@ export declare class VivoConversationClient {
     private buildRecoveryCheckpoint;
     private persistRecoveryCheckpoint;
     private persistRecoveryCheckpointSoon;
+    private startScreenCapture;
     private startVideoProducer;
     private restartMedia;
     private scheduleReconnect;

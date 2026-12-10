@@ -37,6 +37,7 @@ UI and application integration:
 - [VivoComponent & showVivo](./docs/UI_COMPONENT.md)
 - [Interview Mode](./docs/INTERVIEW_MODE.md)
 - [Media & Devices](./docs/MEDIA_AND_DEVICES.md)
+- [Screen Sharing & Visual Questions](./docs/SCREEN_SHARING.md)
 - [Browser Custom Events](./docs/BROWSER_EVENTS.md)
 - [Provider Adapters](./docs/ADAPTERS.md)
 

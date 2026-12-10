@@ -180,6 +180,23 @@ export interface VideoConfig {
 }
 
 /** Voice activity detection for the human speaker. */
+/** Normalized coordinates relative to the captured surface, from its top-left corner. */
+export interface ScreenCaptureRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ScreenCaptureOptions {
+  /** Crop locally before sending frames to the provider. Omit to share the entire chosen surface. */
+  region?: ScreenCaptureRegion;
+  /** Open a local preview and wait for screen.share() before sending video. */
+  previewOnly?: boolean;
+}
+
+export type ScreenCaptureStatus = 'off' | 'requesting' | 'preview' | 'sharing';
+
 export interface VoiceActivityConfig {
   enabled?: boolean;
   /** 0..1 normalized microphone level required to consider speech. */
@@ -434,7 +451,7 @@ export interface VivoStreamEvent<K extends EventName = EventName> {
 export interface ErrorPayload {
   code: string;
   message: string;
-  source: 'session' | 'connection' | 'microphone' | 'camera' | 'audio' | 'video' | 'provider' | 'unknown';
+  source: 'session' | 'connection' | 'microphone' | 'camera' | 'screen' | 'audio' | 'video' | 'provider' | 'unknown';
   recoverable: boolean;
   cause?: unknown;
 }
@@ -476,6 +493,7 @@ export interface ConversationEventMap {
   'microphone.disabled': undefined;
   'camera.enabled': { stream: MediaStream };
   'camera.disabled': undefined;
+  'screen.changed': { status: ScreenCaptureStatus };
   'audio.input.level': { level: number };
   'audio.output.level': { level: number };
 
