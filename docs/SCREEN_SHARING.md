@@ -2,6 +2,8 @@
 
 Vivo can send the selected display as visual context while the microphone conversation continues. With a vision-capable live provider such as Gemini Live, ask aloud about the content currently shared. For example, «اشرح لي رسالة الخطأ الظاهرة في الشاشة».
 
+See the [illustrated quick start in Arabic](../README.md#screen-sharing-quick-start) for the capture controls and selection preview.
+
 ## Built-in UI
 
 ```ts

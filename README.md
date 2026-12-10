@@ -8,8 +8,10 @@ Vivo combines realtime media, streaming transcripts/audio, resumable conversatio
 
 ## Install
 
+Install the 1.7.0 preview from GitHub.
+
 ```bash
-npm install @modellahja/vivo@1.7.0
+npm install git+https://github.com/asgmodel/VivoSdk.LAHJA.git#feat/optional-screen-sharing
 ```
 
 ## Documentation
@@ -37,7 +39,7 @@ UI and application integration:
 - [VivoComponent & showVivo](./docs/UI_COMPONENT.md)
 - [Interview Mode](./docs/INTERVIEW_MODE.md)
 - [Media & Devices](./docs/MEDIA_AND_DEVICES.md)
-- [Screen Sharing & Visual Questions](./docs/SCREEN_SHARING.md)
+- **[طريقة الاستخدام مع تصوير الشاشة / Screen Sharing Guide](#screen-sharing-quick-start)**
 - [Browser Custom Events](./docs/BROWSER_EVENTS.md)
 - [Provider Adapters](./docs/ADAPTERS.md)
 
@@ -129,6 +131,32 @@ await vivo.showVivo({
   }
 });
 ```
+
+## Screen Sharing Quick Start
+
+**طريقة الاستخدام مع تصوير الشاشة**
+
+أضف خيار `showScreenShare` عند عرض واجهة Vivo. استخدم جلسة مع مزوّد يدعم فهم الصور، مثل Gemini Live، إذا أردت أن يجيب عن محتوى الشاشة.
+
+```ts
+await vivo.showVivo({
+  container: '#vivo',
+  showScreenShare: true
+});
+```
+
+1. اضغط **Start** لبدء المحادثة، ثم **Share screen** لفتح نافذة أذونات المتصفح.
+2. اختر تبويبًا أو نافذة أو شاشة من الخيارات المتاحة، ثم وافق على المشاركة.
+
+   ![زر Share screen بجوار أزرار المحادثة في واجهة Vivo](./docs/images/screen-share-controls.jpg)
+
+3. في المعاينة، اسحب لتحديد الجزء المطلوب واضغط **Share selected area**. لمشاركة المصدر كاملًا اضغط **Share full source**. يبدأ إرسال صور الشاشة عند التأكيد.
+
+   ![معاينة من واجهة Vivo تُظهر اختيار جزء من محتوى تجريبي وخياري مشاركة الجزء المحدد أو المصدر كاملًا](./docs/images/screen-share-preview.jpg)
+
+4. اسأل بصوتك مثل «وش حالة الدفع الظاهرة في الشاشة؟». اضغط **Stop screen sharing** لإيقاف المشاركة ومتابعة المحادثة.
+
+تتطلب مشاركة الشاشة متصفحًا يدعم الميزة وصفحة تعمل عبر HTTPS أو localhost. راجع [دليل مشاركة الشاشة وواجهة البرمجة](./docs/SCREEN_SHARING.md) لتشغيلها بأزرارك الخاصة أو تحديد منطقة بالكود.
 
 ## Core concepts
 
