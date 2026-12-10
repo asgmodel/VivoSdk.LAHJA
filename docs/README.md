@@ -1,6 +1,6 @@
 # Vivo Documentation
 
-This folder is the complete documentation center for `@modellahja/vivo@1.6.0`.
+This folder is the complete documentation center for `@modellahja/vivo@1.7.0`.
 
 ## Recommended reading order
 

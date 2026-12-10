@@ -1,6 +1,6 @@
 {
   "name": "@modellahja/vivo",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "LAHJA Vivo realtime audio/video conversation SDK with turn-taking priority, resilient session recovery, resumable chatHistory, semantic keyPass, streaming text/audio and interview UI.",
   "keywords": [
     "audio",

@@ -2,14 +2,14 @@
 
 Professional browser-first SDK for realtime **AI voice and video conversations**.
 
-**Current package version:** `1.6.0`
+**Current package version:** `1.7.0`
 
 Vivo combines realtime media, streaming transcripts/audio, resumable conversation history, semantic interaction routing, turn-taking control, session recovery, a provider adapter layer, and a built-in conversation/interview UI.
 
 ## Install
 
 ```bash
-npm install @modellahja/vivo@1.6.0
+npm install @modellahja/vivo@1.7.0
 ```
 
 ## Documentation
