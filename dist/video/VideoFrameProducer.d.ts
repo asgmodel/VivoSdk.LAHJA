@@ -7,7 +7,8 @@ export declare class VideoFrameProducer {
         height: number;
         intervalMs: number;
         quality: number;
-    }, onFrame: (base64: string, mimeType: string) => void): void;
+        preserveAspectRatio?: boolean;
+    }, onFrame: (base64: string, mimeType: 'image/jpeg', width: number, height: number) => void, onPlaybackError?: (error: unknown) => void): void;
     stop(): void;
 }
 //# sourceMappingURL=VideoFrameProducer.d.ts.map

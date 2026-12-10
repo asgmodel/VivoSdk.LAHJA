@@ -31,7 +31,7 @@ before enabling camera.
 
 ## `assistant.text.final` seems incomplete
 
-Use `@modellahja/vivo@1.6.0`. The streaming layer accumulates deltas and cumulative provider snapshots before finalizing text.
+Use `@modellahja/vivo@1.6.1`. The streaming layer accumulates deltas and cumulative provider snapshots before finalizing text.
 
 For UI streaming use `assistant.text.delta`; for database persistence use `assistant.text.final` or `history.changed`.
 

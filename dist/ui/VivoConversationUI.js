@@ -36,6 +36,7 @@ const STYLE = `
 .vivo-center{position:relative;z-index:2;text-align:center;padding:32px}.vivo-orb{width:128px;height:128px;border-radius:999px;margin:0 auto 22px;display:grid;place-items:center;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.13);backdrop-filter:blur(18px);transition:.25s ease;box-shadow:inset 0 0 40px rgba(255,255,255,.03)}.vivo-orb::before{content:"";width:58px;height:58px;border-radius:999px;background:rgba(255,255,255,.82);transform:scale(var(--vivo-level,.7));transition:transform 80ms linear,opacity .2s;opacity:.92}.vivo-ui[data-status="listening"] .vivo-orb{box-shadow:0 0 0 14px rgba(255,255,255,.025),0 0 0 30px rgba(255,255,255,.015)}.vivo-ui[data-status="speaking"] .vivo-orb{box-shadow:0 0 0 14px rgba(255,255,255,.055),0 0 60px rgba(255,255,255,.13)}.vivo-status{font-size:25px;font-weight:600;letter-spacing:-.02em}.vivo-status-sub{color:var(--vivo-muted);font-size:13px;margin-top:8px}.vivo-live-text{max-width:620px;margin:16px auto 0;min-height:42px;color:#eceef1;font-size:14px;line-height:1.65;padding:10px 14px;border-radius:14px;background:rgba(0,0,0,.20);border:1px solid rgba(255,255,255,.07);backdrop-filter:blur(12px)}.vivo-live-text small{display:block;color:var(--vivo-muted);font-size:10px;text-transform:uppercase;letter-spacing:.08em;margin-bottom:3px}.vivo-levels{display:flex;gap:8px;justify-content:center;margin-top:18px}.vivo-meter{width:90px;height:4px;border-radius:99px;background:rgba(255,255,255,.1);overflow:hidden}.vivo-meter>i{display:block;height:100%;width:0;background:#fff;border-radius:99px;transition:width 80ms linear}.vivo-bottom{position:absolute;left:0;right:0;bottom:0;padding:24px;z-index:3;display:flex;justify-content:center}.vivo-controls{display:flex;gap:10px;padding:8px;background:rgba(13,14,17,.68);border:1px solid var(--vivo-line);border-radius:999px;backdrop-filter:blur(16px)}.vivo-btn{appearance:none;border:0;width:48px;height:48px;border-radius:999px;display:grid;place-items:center;background:rgba(255,255,255,.09);color:#fff;cursor:pointer;transition:.18s ease}.vivo-btn:hover{background:rgba(255,255,255,.16);transform:translateY(-1px)}.vivo-btn[aria-pressed="false"]{opacity:.55}.vivo-btn.vivo-end{background:var(--vivo-danger)}.vivo-btn.vivo-start{width:auto;padding:0 20px;font-weight:600;background:#fff;color:#101114}.vivo-btn:disabled{opacity:.38;cursor:not-allowed;transform:none}.vivo-hidden{display:none!important}
 .vivo-setup{position:absolute;inset:0;z-index:6;padding:76px 22px 22px;background:linear-gradient(180deg,rgba(12,13,16,.94),rgba(12,13,16,.99));overflow:auto}.vivo-setup-card{max-width:820px;margin:0 auto;background:rgba(255,255,255,.045);border:1px solid var(--vivo-line);border-radius:20px;padding:22px}.vivo-setup-head{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;margin-bottom:18px}.vivo-setup-head h3{margin:0;font-size:20px}.vivo-setup-head p{margin:6px 0 0;color:var(--vivo-muted);font-size:13px}.vivo-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.vivo-field{display:flex;flex-direction:column;gap:7px}.vivo-field.vivo-span{grid-column:1/-1}.vivo-field label{font-size:12px;color:#d9dbe0}.vivo-field input,.vivo-field select,.vivo-field textarea{width:100%;border:1px solid var(--vivo-line);border-radius:11px;background:#101216;color:#f7f7f8;padding:11px 12px;outline:none;font:inherit;font-size:13px}.vivo-field textarea{resize:vertical;min-height:82px}.vivo-field input:focus,.vivo-field select:focus,.vivo-field textarea:focus{border-color:rgba(255,255,255,.28)}.vivo-form-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:17px}.vivo-secondary{background:rgba(255,255,255,.08);color:#fff;border:1px solid var(--vivo-line);border-radius:11px;padding:11px 15px;cursor:pointer}.vivo-primary{background:#fff;color:#111;border:0;border-radius:11px;padding:11px 17px;font-weight:650;cursor:pointer}.vivo-context-chip{display:inline-flex;align-items:center;border:1px solid var(--vivo-line);border-radius:999px;padding:5px 9px;font-size:11px;color:#d9dbe0;margin:4px 4px 0 0;background:rgba(255,255,255,.04)}
 @media(max-width:640px){.vivo-ui,.vivo-stage{min-height:520px;border-radius:0}.vivo-top{padding:18px}.vivo-orb{width:108px;height:108px}.vivo-status{font-size:22px}.vivo-bottom{padding:18px}.vivo-btn{width:46px;height:46px}.vivo-form-grid{grid-template-columns:1fr}.vivo-setup{padding:70px 12px 12px}.vivo-setup-card{padding:16px}.vivo-field.vivo-span{grid-column:auto}}
+.vivo-controls.vivo-screen-controls{flex-wrap:wrap;justify-content:center}.vivo-btn.vivo-screen-share{width:auto;padding:0 12px;white-space:nowrap}.vivo-screen-share[data-sharing="true"]{background:#8b2626}.vivo-screen-status:not(:empty){display:inline-block;margin-top:12px;padding:6px 10px;border-radius:999px;background:#8b2626;color:#fff;font-size:13px;font-weight:600}
 `;
 export class VivoComponent {
     options;
@@ -48,6 +49,8 @@ export class VivoComponent {
     micBtn;
     cameraBtn;
     switchBtn;
+    screenBtn;
+    screenStatus;
     endBtn;
     startBtn;
     inputMeter;
@@ -57,6 +60,7 @@ export class VivoComponent {
     liveRoleEl;
     unsubs = [];
     timer = null;
+    screenPickerOpen = false;
     destroyed = false;
     constructor(options) {
         this.options = options;
@@ -68,12 +72,14 @@ export class VivoComponent {
         this.root = document.createElement('section');
         this.root.className = 'vivo-ui';
         this.root.dataset.status = 'idle';
+        const screenStatus = options.showScreenShare ? '<div class="vivo-screen-status" role="status"></div>' : '';
+        const screenButton = options.showScreenShare ? '<button type="button" class="vivo-btn vivo-screen-share vivo-hidden" data-action="screen">Share screen</button>' : '';
         this.root.innerHTML = `
       <div class="vivo-stage">
         <video class="vivo-video" autoplay playsinline muted></video><div class="vivo-overlay"></div>
         <header class="vivo-top"><div class="vivo-brand"><i class="vivo-dot"></i><div><strong data-vivo-title></strong><span data-vivo-subtitle></span></div></div><div class="vivo-time">00:00:00</div></header>
-        <main class="vivo-center"><div class="vivo-orb"></div><div class="vivo-status">Ready</div><div class="vivo-status-sub">Start a conversation</div><div class="vivo-live-text ${options.showTranscript === false ? 'vivo-hidden' : ''}"><small data-vivo-live-role>Live transcript</small><span data-vivo-live-text>Waiting for speech…</span></div><div class="vivo-levels ${options.showLevels === false ? 'vivo-hidden' : ''}"><div class="vivo-meter"><i data-meter="input"></i></div><div class="vivo-meter"><i data-meter="output"></i></div></div></main>
-        <footer class="vivo-bottom"><div class="vivo-controls"><button class="vivo-btn" data-action="mic" aria-label="Microphone" aria-pressed="true">${icon('mic')}</button><button class="vivo-btn" data-action="camera" aria-label="Camera" aria-pressed="true">${icon('video')}</button><button class="vivo-btn" data-action="switch" aria-label="Switch camera">${icon('switch')}</button><button class="vivo-btn vivo-end vivo-hidden" data-action="end" aria-label="End conversation">${icon('end')}</button><button class="vivo-btn vivo-start" data-action="start">${esc(options.startLabel ?? (withSetup ? 'Configure interview' : 'Start'))}</button></div></footer>
+        <main class="vivo-center"><div class="vivo-orb"></div><div class="vivo-status">Ready</div><div class="vivo-status-sub">Start a conversation</div>${screenStatus}<div class="vivo-live-text ${options.showTranscript === false ? 'vivo-hidden' : ''}"><small data-vivo-live-role>Live transcript</small><span data-vivo-live-text>Waiting for speech…</span></div><div class="vivo-levels ${options.showLevels === false ? 'vivo-hidden' : ''}"><div class="vivo-meter"><i data-meter="input"></i></div><div class="vivo-meter"><i data-meter="output"></i></div></div></main>
+        <footer class="vivo-bottom"><div class="vivo-controls${options.showScreenShare ? ' vivo-screen-controls' : ''}"><button class="vivo-btn" data-action="mic" aria-label="Microphone" aria-pressed="true">${icon('mic')}</button><button class="vivo-btn" data-action="camera" aria-label="Camera" aria-pressed="true">${icon('video')}</button><button class="vivo-btn" data-action="switch" aria-label="Switch camera">${icon('switch')}</button>${screenButton}<button class="vivo-btn vivo-end vivo-hidden" data-action="end" aria-label="End conversation">${icon('end')}</button><button class="vivo-btn vivo-start" data-action="start">${esc(options.startLabel ?? (withSetup ? 'Configure interview' : 'Start'))}</button></div></footer>
         <input id="LAHJA.C.ID.SESSION" type="hidden" value="00:00" /><input id="LAHJA.C.ID.SPEAKING" type="hidden" value="00:00" />
         ${withSetup ? this.setupMarkup() : ''}
       </div>`;
@@ -87,6 +93,8 @@ export class VivoComponent {
         this.micBtn = this.root.querySelector('[data-action="mic"]');
         this.cameraBtn = this.root.querySelector('[data-action="camera"]');
         this.switchBtn = this.root.querySelector('[data-action="switch"]');
+        this.screenBtn = this.root.querySelector('[data-action="screen"]');
+        this.screenStatus = this.root.querySelector('.vivo-screen-status');
         this.endBtn = this.root.querySelector('[data-action="end"]');
         this.startBtn = this.root.querySelector('[data-action="start"]');
         this.inputMeter = this.root.querySelector('[data-meter="input"]');
@@ -179,11 +187,27 @@ export class VivoComponent {
         this.micBtn.addEventListener('click', () => void this.client.microphone.toggle().catch(() => undefined));
         this.cameraBtn.addEventListener('click', () => void this.client.camera.toggle().catch(() => undefined));
         this.switchBtn.addEventListener('click', () => void this.client.camera.switch().catch(() => undefined));
+        this.screenBtn?.addEventListener('click', () => {
+            if (this.client.screen.getStream()) {
+                this.client.screen.stop();
+                return;
+            }
+            this.screenPickerOpen = true;
+            this.renderScreenShare(this.client.getState());
+            void this.client.screen.start().catch(() => undefined).finally(() => {
+                this.screenPickerOpen = false;
+                this.renderScreenShare(this.client.getState());
+            });
+        });
         this.root.querySelector('[data-action="setup-close"]')?.addEventListener('click', () => this.hideSetup());
         this.root.querySelector('[data-action="setup-start"]')?.addEventListener('click', () => void this.startWithContext(this.buildContextFromSetup()).catch(() => undefined));
     }
     bindClient() {
         this.unsubs.push(this.client.on('state.changed', (state) => this.render(state)));
+        if (this.screenBtn) {
+            this.unsubs.push(this.client.on('screen.started', () => this.renderScreenShare(this.client.getState())));
+            this.unsubs.push(this.client.on('screen.stopped', () => this.renderScreenShare(this.client.getState())));
+        }
         this.unsubs.push(this.client.on('microphone.enabled', ({ stream }) => this.attachStream(stream)));
         this.unsubs.push(this.client.on('camera.enabled', ({ stream }) => this.attachStream(stream)));
         this.unsubs.push(this.client.on('audio.input.level', ({ level }) => {
@@ -214,6 +238,7 @@ export class VivoComponent {
         const active = ['connecting', 'listening', 'thinking', 'speaking', 'paused', 'reconnecting'].includes(state.status);
         this.startBtn.classList.toggle('vivo-hidden', active);
         this.endBtn.classList.toggle('vivo-hidden', !active);
+        this.renderScreenShare(state);
         this.micBtn.disabled = !active;
         this.cameraBtn.disabled = !active || state.mode === 'audio';
         this.switchBtn.disabled = !active || state.mode === 'audio';
@@ -230,6 +255,18 @@ export class VivoComponent {
         if (!active)
             this.root.style.setProperty('--vivo-level', '.7');
         this.updateTimer();
+    }
+    renderScreenShare(state) {
+        if (!this.screenBtn || !this.screenStatus || this.destroyed)
+            return;
+        const sharing = this.client.screen.getStream() !== null;
+        const status = sharing ? 'Screen sharing is active' : '';
+        if (this.screenStatus.textContent !== status)
+            this.screenStatus.textContent = status;
+        this.screenBtn.classList.toggle('vivo-hidden', !state.connected && !sharing);
+        this.screenBtn.disabled = !sharing && (state.paused || this.screenPickerOpen);
+        this.screenBtn.dataset.sharing = String(sharing);
+        this.screenBtn.textContent = sharing ? 'Stop sharing' : 'Share screen';
     }
     updateTimer() {
         if (this.options.showTimer === false) {

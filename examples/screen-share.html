@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>اختبار مشاركة الشاشة في Vivo</title>
+  <style>
+    body { margin: 2rem auto; padding: 0 1rem; max-width: 52rem; font: 1rem/1.6 system-ui, sans-serif; }
+    button { font: inherit; padding: .35rem .85rem; }
+    img { width: 100%; height: auto; border: 1px solid #767676; }
+  </style>
+</head>
+<body>
+  <h1>اختبار مشاركة الشاشة في Vivo</h1>
+  <p>اضغط «مشاركة الشاشة» واختر تبويبًا أو نافذة أو شاشة كاملة. ستظهر اللقطات هنا محليًا.</p>
+  <button id="share" disabled>مشاركة الشاشة</button>
+  <button id="stop" disabled>إيقاف المشاركة</button>
+  <p id="status" role="status">جارٍ تجهيز الاختبار</p>
+  <p>عدد اللقطات <span id="count">0</span></p>
+  <img id="preview" alt="آخر لقطة للشاشة المشتركة" hidden>
+
+  <script type="module">
+    import { createVivoConversation } from '../dist/index.js';
+
+    const adapter = {
+      async connect({ callbacks }) { callbacks.onOpen(); },
+      sendAudio() {},
+      sendVideo() {},
+      disconnect() {}
+    };
+    const vivo = createVivoConversation({ mode: 'audio', audio: { enabled: false }, adapter });
+    const share = document.querySelector('#share');
+    const stop = document.querySelector('#stop');
+    const status = document.querySelector('#status');
+    const count = document.querySelector('#count');
+    const preview = document.querySelector('#preview');
+
+    vivo.on('screen.started', ({ surface }) => {
+      count.textContent = '0';
+      status.textContent = 'مشاركة الشاشة نشطة';
+      stop.disabled = false;
+      console.log('screen.started', { surface });
+    });
+    vivo.on('onScreen', ({ base64, mimeType, width, height }) => {
+      count.textContent = String(Number(count.textContent) + 1);
+      preview.src = `data:${mimeType};base64,${base64}`;
+      preview.hidden = false;
+      console.log('onScreen', { mimeType, width, height });
+    });
+    vivo.on('screen.stopped', ({ reason }) => {
+      status.textContent = 'توقفت مشاركة الشاشة';
+      share.disabled = false;
+      stop.disabled = true;
+      console.log('screen.stopped', { reason });
+    });
+
+    share.onclick = async () => {
+      share.disabled = true;
+      status.textContent = 'اختر مصدر المشاركة من المتصفح';
+      try {
+        await vivo.screen.start({ sendToAdapter: false });
+      } catch (error) {
+        if (error.code === 'SCREEN_SHARE_UNSUPPORTED' || error.cause?.name === 'NotSupportedError' || error.message === 'Not supported') {
+          status.textContent = 'هذه النافذة لا تدعم مشاركة الشاشة. انسخ عنوان الصفحة وافتحه في Chrome أو Edge خارج VS Code.';
+        } else {
+          status.textContent = `تعذّر بدء المشاركة. ${error.message}`;
+        }
+        share.disabled = false;
+      }
+    };
+    stop.onclick = () => vivo.screen.stop();
+
+    try {
+      await vivo.session.start();
+      status.textContent = 'الاختبار جاهز';
+      share.disabled = false;
+    } catch (error) {
+      status.textContent = `تعذّر تجهيز الاختبار. ${error.message}`;
+    }
+  </script>
+</body>
+</html>

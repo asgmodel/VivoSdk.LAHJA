@@ -43,6 +43,7 @@ interface VivoComponentOptions {
   showTimer?: boolean;
   showLevels?: boolean;
   showTranscript?: boolean;
+  showScreenShare?: boolean;
   autoAttachStream?: boolean;
   startLabel?: string;
   endLabel?: string;
@@ -53,6 +54,8 @@ interface VivoComponentOptions {
   onBeforeStart?: (context: ConversationContext) => void | Promise<void>;
 }
 ```
+
+Set `showScreenShare: true` to add the share and stop controls and show an indicator for the duration of screen sharing. See [Media & Devices](./MEDIA_AND_DEVICES.md#screen-sharing) for capture options and events.
 
 ## UI vs client lifecycle
 

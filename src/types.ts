@@ -179,6 +179,25 @@ export interface VideoConfig {
   jpegQuality?: number;
 }
 
+export type ScreenShareSurface = 'browser' | 'window' | 'monitor';
+
+export interface ScreenShareOptions {
+  /** Preferred source in the browser picker. The user makes the final selection. */
+  surface?: ScreenShareSurface;
+  /** Send frames to the conversation adapter. Default true. */
+  sendToAdapter?: boolean;
+}
+
+export interface ScreenFramePayload extends ActivityEventPayload {
+  base64: string;
+  mimeType: 'image/jpeg';
+  width: number;
+  height: number;
+  surface?: ScreenShareSurface;
+}
+
+export type ScreenShareStopReason = 'requested' | 'track-ended' | 'session-paused' | 'session-ended' | 'pagehide' | 'error';
+
 /** Voice activity detection for the human speaker. */
 export interface VoiceActivityConfig {
   enabled?: boolean;
@@ -476,6 +495,9 @@ export interface ConversationEventMap {
   'microphone.disabled': undefined;
   'camera.enabled': { stream: MediaStream };
   'camera.disabled': undefined;
+  'screen.started': ActivityEventPayload & { stream: MediaStream; surface?: ScreenShareSurface };
+  'screen.stopped': ActivityEventPayload & { reason: ScreenShareStopReason };
+  'onScreen': ScreenFramePayload;
   'audio.input.level': { level: number };
   'audio.output.level': { level: number };
 

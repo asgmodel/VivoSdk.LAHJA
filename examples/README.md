@@ -1,6 +1,6 @@
 # Examples
 
-All examples target `@modellahja/vivo@1.6.0`.
+All examples target `@modellahja/vivo@1.6.1`.
 
 | File | Demonstrates |
 |---|---|
@@ -8,6 +8,7 @@ All examples target `@modellahja/vivo@1.6.0`.
 | [`simple-component.ts`](./simple-component.ts) | Built-in `VivoComponent` |
 | [`vivo-ui.html`](./vivo-ui.html) | Browser UI integration |
 | [`browser.html`](./browser.html) | Plain browser usage |
+| [`screen-share.html`](./screen-share.html) | Local screen sharing with a JPEG preview and capture events |
 | [`streaming.ts`](./streaming.ts) | Text/audio streaming events |
 | [`chat-history.ts`](./chat-history.ts) | `chatHistory` and resume |
 | [`keypass.ts`](./keypass.ts) | Semantic KeyPass routing |

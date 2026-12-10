@@ -16,6 +16,8 @@ export interface VivoComponentOptions {
     showLevels?: boolean;
     /** Show live user/assistant streaming transcript in the component. Default true. */
     showTranscript?: boolean;
+    /** Show the screen sharing control and indicator. Default false. */
+    showScreenShare?: boolean;
     autoAttachStream?: boolean;
     startLabel?: string;
     endLabel?: string;
@@ -43,6 +45,8 @@ export declare class VivoComponent {
     private readonly micBtn;
     private readonly cameraBtn;
     private readonly switchBtn;
+    private readonly screenBtn;
+    private readonly screenStatus;
     private readonly endBtn;
     private readonly startBtn;
     private readonly inputMeter;
@@ -52,6 +56,7 @@ export declare class VivoComponent {
     private readonly liveRoleEl;
     private readonly unsubs;
     private timer;
+    private screenPickerOpen;
     private destroyed;
     constructor(options: VivoComponentOptions);
     /** Programmatically opens the interview creation form when enabled. */
@@ -66,6 +71,7 @@ export declare class VivoComponent {
     private bindClient;
     private attachStream;
     private render;
+    private renderScreenShare;
     private updateTimer;
 }
 /** @deprecated Use VivoComponent. */

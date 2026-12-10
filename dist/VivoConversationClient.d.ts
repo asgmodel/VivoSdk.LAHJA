@@ -1,9 +1,12 @@
-import type { ChatHistory, ChatHistoryEntry, ChatHistoryInputEntry, ChatHistoryInput, KeyPassDefinition, KeyPassInput, ConversationEventMap, ConversationContext, ConversationState, EventName, MediaDeviceSet, SessionStartOptions, VivoConversationConfig, VivoStreamEvent, TurnTakingConfig, TurnTakingPriority } from './types.js';
+import type { ChatHistory, ChatHistoryEntry, ChatHistoryInputEntry, ChatHistoryInput, KeyPassDefinition, KeyPassInput, ConversationEventMap, ConversationContext, ConversationState, EventName, MediaDeviceSet, ScreenShareOptions, SessionStartOptions, VivoConversationConfig, VivoStreamEvent, TurnTakingConfig, TurnTakingPriority } from './types.js';
 export declare class VivoConversationClient {
     private readonly events;
     private readonly media;
     private readonly audioEngine;
     private readonly videoProducer;
+    private readonly screenProducer;
+    private screenCapture;
+    private screenRequest;
     private readonly adapter;
     private readonly recoveryStore;
     private config;
@@ -83,6 +86,11 @@ export declare class VivoConversationClient {
         switch: () => Promise<void>;
         setDevice: (deviceId: string) => Promise<void>;
     };
+    readonly screen: {
+        start: (options?: ScreenShareOptions) => Promise<MediaStream | null>;
+        stop: () => void;
+        getStream: () => MediaStream | null;
+    };
     readonly devices: {
         list: () => Promise<MediaDeviceSet>;
     };
@@ -111,6 +119,9 @@ export declare class VivoConversationClient {
     resume(): void;
     setMicrophone(enabled: boolean): Promise<void>;
     setCamera(enabled: boolean): Promise<void>;
+    private startScreenShare;
+    private stopScreenShare;
+    private sendScreenFrame;
     switchCamera(): Promise<void>;
     setAudioDevice(deviceId: string): Promise<void>;
     setVideoDevice(deviceId: string): Promise<void>;

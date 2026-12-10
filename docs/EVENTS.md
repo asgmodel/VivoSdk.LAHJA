@@ -137,6 +137,9 @@ const offAny = vivo.onAny((name, payload) => {
 | `microphone.disabled` | Microphone disabled |
 | `camera.enabled` | Camera enabled |
 | `camera.disabled` | Camera disabled |
+| `screen.started` | Screen sharing started with the selected stream and its surface type, when available |
+| `screen.stopped` | Screen sharing stopped with the reason |
+| `onScreen` | A screen JPEG was captured as `base64` with `mimeType`, dimensions, timestamp, and surface type when available |
 | `audio.input.level` | Normalized microphone level |
 | `audio.output.level` | Normalized assistant output level |
 

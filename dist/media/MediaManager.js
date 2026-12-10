@@ -5,6 +5,11 @@ export class MediaManager {
         return this.stream;
     }
     async acquire(audio, video) {
+        if (audio.enabled === false && video.enabled === false) {
+            this.stop();
+            this.stream = new MediaStream();
+            return this.stream;
+        }
         if (!navigator.mediaDevices?.getUserMedia) {
             throw new VivoConversationError({
                 code: 'MEDIA_UNSUPPORTED',

@@ -61,6 +61,10 @@ vivo.camera.toggle()
 vivo.camera.switch()
 vivo.camera.setDevice(deviceId)
 
+vivo.screen.start(options?)
+vivo.screen.stop()
+vivo.screen.getStream()
+
 vivo.devices.list()
 ```
 

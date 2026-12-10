@@ -25,6 +25,9 @@ import type {
   ConversationState,
   EventName,
   MediaDeviceSet,
+  ScreenShareOptions,
+  ScreenShareStopReason,
+  ScreenShareSurface,
   SessionStartOptions,
   StreamBasePayload,
   TurnPayload,
@@ -74,11 +77,22 @@ function concatBytes(chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
+interface ActiveScreenShare {
+  stream: MediaStream;
+  track: MediaStreamTrack;
+  sendToAdapter: boolean;
+  sending: boolean;
+  onEnded: () => void;
+}
+
 export class VivoConversationClient {
   private readonly events = new EventBus();
   private readonly media = new MediaManager();
   private readonly audioEngine = new AudioEngine(this.events);
   private readonly videoProducer = new VideoFrameProducer();
+  private readonly screenProducer = new VideoFrameProducer();
+  private screenCapture: ActiveScreenShare | null = null;
+  private screenRequest: symbol | null = null;
   private readonly adapter: ConversationAdapter;
   private readonly recoveryStore: SessionRecoveryStore;
   private config: VivoConversationConfig;
@@ -133,7 +147,10 @@ export class VivoConversationClient {
   private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
   private restoredCheckpoint: SessionRecoveryCheckpoint | null = null;
   private reconnectingFromAttempt = 0;
-  private readonly pageHideHandler = () => { if (this.isActive()) this.persistRecoveryCheckpoint(); };
+  private readonly pageHideHandler = () => {
+    this.stopScreenShare('pagehide');
+    if (this.isActive()) this.persistRecoveryCheckpoint();
+  };
   private readonly offlineHandler = () => { if (this.isActive()) this.persistRecoveryCheckpoint(); };
   private readonly onlineHandler = () => {
     if (this.intentionallyStopping || this.state.connected || this.state.status !== 'reconnecting') return;
@@ -181,6 +198,12 @@ export class VivoConversationClient {
     toggle: () => this.setCamera(!this.state.video.enabled),
     switch: () => this.switchCamera(),
     setDevice: (deviceId: string) => this.setVideoDevice(deviceId)
+  };
+
+  readonly screen = {
+    start: (options?: ScreenShareOptions) => this.startScreenShare(options),
+    stop: () => this.stopScreenShare('requested'),
+    getStream: () => this.screenCapture?.stream ?? null
   };
 
   readonly devices = { list: () => this.listDevices() };
@@ -258,6 +281,7 @@ export class VivoConversationClient {
   async end(reason = 'user'): Promise<void> {
     if (this.destroyed) return;
     this.intentionallyStopping = true;
+    this.stopScreenShare('session-ended');
     this.clearFinalizeTimers();
     if (this.checkpointTimer) { clearTimeout(this.checkpointTimer); this.checkpointTimer = null; }
     if (this.reconnectTimer !== null && typeof window !== 'undefined') window.clearTimeout(this.reconnectTimer);
@@ -293,6 +317,7 @@ export class VivoConversationClient {
     this.media.setAudioEnabled(false);
     this.media.setVideoEnabled(false);
     this.patchState({ paused: true, status: 'paused' });
+    this.stopScreenShare('session-paused');
     this.setFloor('none', 'session-paused');
     this.persistRecoveryCheckpoint();
     this.events.emit('session.paused', { sessionId: this.state.sessionId, at: Date.now() });
@@ -329,6 +354,111 @@ export class VivoConversationClient {
     this.media.setVideoEnabled(enabled);
     this.patchState({ video: { ...this.state.video, enabled } });
     this.events.emit(enabled ? 'camera.enabled' : 'camera.disabled', enabled ? { stream: this.media.currentStream! } : undefined as never);
+  }
+
+  private async startScreenShare(options: ScreenShareOptions = {}): Promise<MediaStream | null> {
+    this.assertAlive();
+    if (this.intentionallyStopping || this.state.paused || !this.state.connected) {
+      throw this.report(new VivoConversationError({
+        code: 'SCREEN_SHARE_SESSION_UNAVAILABLE', message: 'Screen sharing requires a connected, unpaused conversation.',
+        source: 'video', recoverable: true
+      }));
+    }
+    if (this.screenCapture) return this.screenCapture.stream;
+    if (this.screenRequest) {
+      throw this.report(new VivoConversationError({
+        code: 'SCREEN_SHARE_PENDING', message: 'The screen sharing picker is already open.',
+        source: 'video', recoverable: true
+      }));
+    }
+
+    const mediaDevices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices;
+    if (!mediaDevices?.getDisplayMedia) {
+      throw this.report(new VivoConversationError({
+        code: 'SCREEN_SHARE_UNSUPPORTED', message: 'Screen sharing requires a supported browser in a secure context.',
+        source: 'video', recoverable: false
+      }));
+    }
+
+    const request = Symbol();
+    this.screenRequest = request;
+    let stream: MediaStream;
+    try {
+      stream = await mediaDevices.getDisplayMedia({
+        audio: false,
+        video: options.surface ? { displaySurface: options.surface } : true
+      });
+    } catch (error) {
+      if (this.screenRequest !== request) return null;
+      this.screenRequest = null;
+      throw this.report(normalizeError(error, { code: 'SCREEN_SHARE_FAILED', source: 'video', recoverable: true }));
+    }
+    if (this.screenRequest !== request) {
+      stream.getTracks().forEach((track) => track.stop());
+      return null;
+    }
+    this.screenRequest = null;
+
+    const track = stream.getVideoTracks()[0];
+    if (!track || track.readyState === 'ended') {
+      stream.getTracks().forEach((item) => item.stop());
+      throw this.report(new VivoConversationError({
+        code: 'SCREEN_SHARE_FAILED', message: 'The selected source has no live video track.',
+        source: 'video', recoverable: true
+      }));
+    }
+    const surface = track.getSettings().displaySurface as ScreenShareSurface | undefined;
+    const capture: ActiveScreenShare = {
+      stream, track, sendToAdapter: options.sendToAdapter ?? true, sending: false,
+      onEnded: () => this.stopScreenShare('track-ended')
+    };
+    this.screenCapture = capture;
+    track.addEventListener('ended', capture.onEnded, { once: true });
+    const onPlaybackError = (error: unknown) => {
+      if (this.screenCapture !== capture) return;
+      this.stopScreenShare('error');
+      return this.report(normalizeError(error, { code: 'SCREEN_SHARE_FAILED', source: 'video', recoverable: true }));
+    };
+    try {
+      this.screenProducer.start(stream, {
+        width: 1280, height: 720, intervalMs: 1000, quality: 0.8, preserveAspectRatio: true
+      }, (base64, mimeType, width, height) => {
+        if (track.readyState === 'ended') { this.stopScreenShare('track-ended'); return; }
+        if (track.muted) return;
+        this.events.emit('onScreen', { sessionId: this.state.sessionId, at: Date.now(), base64, mimeType, width, height, surface });
+        if (this.screenCapture === capture && capture.sendToAdapter && this.state.connected && !capture.sending) {
+          void this.sendScreenFrame(capture, base64, mimeType);
+        }
+      }, onPlaybackError);
+    } catch (error) {
+      throw onPlaybackError(error);
+    }
+    this.events.emit('screen.started', { sessionId: this.state.sessionId, at: Date.now(), stream, surface });
+    return this.screenCapture === capture ? stream : null;
+  }
+
+  private stopScreenShare(reason: ScreenShareStopReason): void {
+    this.screenRequest = null;
+    const capture = this.screenCapture;
+    if (!capture) return;
+    this.screenCapture = null;
+    capture.track.removeEventListener('ended', capture.onEnded);
+    this.screenProducer.stop();
+    capture.stream.getTracks().forEach((track) => track.stop());
+    this.events.emit('screen.stopped', { sessionId: this.state.sessionId, at: Date.now(), reason });
+  }
+
+  private async sendScreenFrame(capture: ActiveScreenShare, base64: string, mimeType: string): Promise<void> {
+    capture.sending = true;
+    try {
+      await this.adapter.sendVideo(base64, mimeType);
+    } catch (error) {
+      if (this.screenCapture === capture) {
+        this.report(normalizeError(error, { code: 'SCREEN_SHARE_SEND_FAILED', source: 'video', recoverable: true }));
+      }
+    } finally {
+      capture.sending = false;
+    }
   }
 
   async switchCamera(): Promise<void> {
@@ -594,7 +724,9 @@ export class VivoConversationClient {
     if (stream.getAudioTracks().length) this.events.emit('microphone.enabled', { stream });
     if (stream.getVideoTracks().length) this.events.emit('camera.enabled', { stream });
 
-    await this.audioEngine.startInput(stream, (data, rate) => this.handleMicrophonePcm(data, rate));
+    if (stream.getAudioTracks().length) {
+      await this.audioEngine.startInput(stream, (data, rate) => this.handleMicrophonePcm(data, rate));
+    }
     if (this.state.mode === 'video' && stream.getVideoTracks().length) this.startVideoProducer(stream);
 
     this.events.emit('connection.connecting', { attempt: this.state.reconnectAttempts });
@@ -976,7 +1108,9 @@ export class VivoConversationClient {
       width: this.config.video?.width ?? 480, height: this.config.video?.height ?? 270,
       intervalMs: this.config.video?.frameIntervalMs ?? 1000, quality: this.config.video?.jpegQuality ?? 0.55
     }, (base64, mimeType) => {
-      if (!this.state.paused && this.state.connected && this.state.video.enabled) void this.adapter.sendVideo(base64, mimeType);
+      if (!this.state.paused && this.state.connected && this.state.video.enabled && !this.screenCapture?.sendToAdapter) {
+        void this.adapter.sendVideo(base64, mimeType);
+      }
     });
   }
 
@@ -984,13 +1118,16 @@ export class VivoConversationClient {
     this.videoProducer.stop();
     this.audioEngine.stopInput();
     const stream = await this.media.acquire(this.config.audio ?? {}, this.config.video ?? {});
-    await this.audioEngine.startInput(stream, (data, rate) => this.handleMicrophonePcm(data, rate));
+    if (stream.getAudioTracks().length) {
+      await this.audioEngine.startInput(stream, (data, rate) => this.handleMicrophonePcm(data, rate));
+    }
     if (this.state.mode === 'video' && stream.getVideoTracks().length) this.startVideoProducer(stream);
   }
 
   private scheduleReconnect(reason: unknown): void {
     const cfg = this.config.reconnect!;
-    if (!cfg.enabled || this.intentionallyStopping || this.reconnectTimer !== null) return;
+    if (!cfg.enabled) { this.stopScreenShare('error'); return; }
+    if (this.intentionallyStopping || this.reconnectTimer !== null) return;
     const attempt = this.state.reconnectAttempts + 1;
     const maxAttempts = cfg.maxAttempts;
     if (typeof maxAttempts === 'number' && Number.isFinite(maxAttempts) && attempt > maxAttempts) {
@@ -1548,6 +1685,7 @@ export class VivoConversationClient {
   private fail(error: unknown): VivoConversationError {
     const normalized = normalizeError(error, { code: 'UNKNOWN_ERROR', source: 'unknown', recoverable: false });
     this.patchState({ status: 'error' });
+    this.stopScreenShare('error');
     this.events.emit('error', normalized.toPayload());
     return normalized;
   }
