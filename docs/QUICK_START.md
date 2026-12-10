@@ -3,7 +3,7 @@
 ## Install
 
 ```bash
-npm install @modellahja/vivo@1.6.0
+npm install @modellahja/vivo@1.7.0
 ```
 
 ## Create

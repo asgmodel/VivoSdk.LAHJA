@@ -1,4 +1,5 @@
 import { mergeConversationContext } from '../context.js';
+import { SCREEN_SHARE_BUTTON, SCREEN_SHARE_PANEL, SCREEN_SHARE_STYLE, ScreenShareControls } from './ScreenShareControls.js';
 function resolveContainer(value) {
     if (typeof value !== 'string')
         return value;
@@ -44,6 +45,7 @@ export class VivoComponent {
     video;
     statusEl;
     subtitleEl;
+    screenControls;
     timerEl;
     micBtn;
     cameraBtn;
@@ -63,7 +65,7 @@ export class VivoComponent {
         this.client = options.client;
         const container = resolveContainer(options.container);
         const style = document.createElement('style');
-        style.textContent = STYLE;
+        style.textContent = options.showScreenShare ? STYLE + SCREEN_SHARE_STYLE : STYLE;
         const withSetup = (options.variant === 'interview' || options.showInterviewSetup === true) && options.showInterviewSetup !== false;
         this.root = document.createElement('section');
         this.root.className = 'vivo-ui';
@@ -73,9 +75,10 @@ export class VivoComponent {
         <video class="vivo-video" autoplay playsinline muted></video><div class="vivo-overlay"></div>
         <header class="vivo-top"><div class="vivo-brand"><i class="vivo-dot"></i><div><strong data-vivo-title></strong><span data-vivo-subtitle></span></div></div><div class="vivo-time">00:00:00</div></header>
         <main class="vivo-center"><div class="vivo-orb"></div><div class="vivo-status">Ready</div><div class="vivo-status-sub">Start a conversation</div><div class="vivo-live-text ${options.showTranscript === false ? 'vivo-hidden' : ''}"><small data-vivo-live-role>Live transcript</small><span data-vivo-live-text>Waiting for speech…</span></div><div class="vivo-levels ${options.showLevels === false ? 'vivo-hidden' : ''}"><div class="vivo-meter"><i data-meter="input"></i></div><div class="vivo-meter"><i data-meter="output"></i></div></div></main>
-        <footer class="vivo-bottom"><div class="vivo-controls"><button class="vivo-btn" data-action="mic" aria-label="Microphone" aria-pressed="true">${icon('mic')}</button><button class="vivo-btn" data-action="camera" aria-label="Camera" aria-pressed="true">${icon('video')}</button><button class="vivo-btn" data-action="switch" aria-label="Switch camera">${icon('switch')}</button><button class="vivo-btn vivo-end vivo-hidden" data-action="end" aria-label="End conversation">${icon('end')}</button><button class="vivo-btn vivo-start" data-action="start">${esc(options.startLabel ?? (withSetup ? 'Configure interview' : 'Start'))}</button></div></footer>
+        <footer class="vivo-bottom"><div class="vivo-controls"><button class="vivo-btn" data-action="mic" aria-label="Microphone" aria-pressed="true">${icon('mic')}</button><button class="vivo-btn" data-action="camera" aria-label="Camera" aria-pressed="true">${icon('video')}</button><button class="vivo-btn" data-action="switch" aria-label="Switch camera">${icon('switch')}</button>${options.showScreenShare ? SCREEN_SHARE_BUTTON : ''}<button class="vivo-btn vivo-end vivo-hidden" data-action="end" aria-label="End conversation">${icon('end')}</button><button class="vivo-btn vivo-start" data-action="start">${esc(options.startLabel ?? (withSetup ? 'Configure interview' : 'Start'))}</button></div></footer>
         <input id="LAHJA.C.ID.SESSION" type="hidden" value="00:00" /><input id="LAHJA.C.ID.SPEAKING" type="hidden" value="00:00" />
         ${withSetup ? this.setupMarkup() : ''}
+        ${options.showScreenShare ? SCREEN_SHARE_PANEL : ''}
       </div>`;
         container.replaceChildren(style, this.root);
         this.root.querySelector('[data-vivo-title]').textContent = options.title ?? 'Vivo';
@@ -94,6 +97,7 @@ export class VivoComponent {
         this.setupEl = this.root.querySelector('.vivo-setup');
         this.liveTextEl = this.root.querySelector('[data-vivo-live-text]');
         this.liveRoleEl = this.root.querySelector('[data-vivo-live-role]');
+        this.screenControls = options.showScreenShare ? new ScreenShareControls(this.root, this.client) : null;
         this.bindControls();
         this.bindClient();
         this.render(this.client.getState());
@@ -105,6 +109,7 @@ export class VivoComponent {
         if (this.destroyed)
             return;
         this.destroyed = true;
+        this.screenControls?.destroy();
         for (const off of this.unsubs)
             off();
         if (this.timer !== null)
@@ -211,6 +216,7 @@ export class VivoComponent {
     }
     render(state) {
         this.root.dataset.status = state.status;
+        this.screenControls?.render(state);
         const active = ['connecting', 'listening', 'thinking', 'speaking', 'paused', 'reconnecting'].includes(state.status);
         this.startBtn.classList.toggle('vivo-hidden', active);
         this.endBtn.classList.toggle('vivo-hidden', !active);

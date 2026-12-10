@@ -2,6 +2,7 @@ import { EventBus } from './core/EventBus.js';
 import { normalizeError, VivoConversationError } from './core/errors.js';
 import { MediaManager } from './media/MediaManager.js';
 import { AudioEngine } from './audio/AudioEngine.js';
+import { ScreenCapture } from './video/ScreenCapture.js';
 import { VideoFrameProducer } from './video/VideoFrameProducer.js';
 import { buildConversationPrompt, mergeConversationContext, normalizeConversationContext } from './context.js';
 import { createChatHistoryEntry, normalizeChatHistory, resumeChatHistory } from './history.js';
@@ -26,6 +27,8 @@ import type {
   EventName,
   MediaDeviceSet,
   SessionStartOptions,
+  ScreenCaptureOptions,
+  ScreenCaptureRegion,
   StreamBasePayload,
   TurnPayload,
   VideoConfig,
@@ -79,6 +82,12 @@ export class VivoConversationClient {
   private readonly media = new MediaManager();
   private readonly audioEngine = new AudioEngine(this.events);
   private readonly videoProducer = new VideoFrameProducer();
+  private readonly screenCapture = new ScreenCapture(
+    () => this.state.connected && !this.state.paused && !this.intentionallyStopping,
+    (data) => this.adapter.sendVideo(data, 'image/jpeg'),
+    (status) => this.events.emit('screen.changed', { status }),
+    (error) => this.emitRecoverableError(error)
+  );
   private readonly adapter: ConversationAdapter;
   private readonly recoveryStore: SessionRecoveryStore;
   private config: VivoConversationConfig;
@@ -133,7 +142,10 @@ export class VivoConversationClient {
   private checkpointTimer: ReturnType<typeof setTimeout> | null = null;
   private restoredCheckpoint: SessionRecoveryCheckpoint | null = null;
   private reconnectingFromAttempt = 0;
-  private readonly pageHideHandler = () => { if (this.isActive()) this.persistRecoveryCheckpoint(); };
+  private readonly pageHideHandler = () => {
+    this.screenCapture.stop();
+    if (this.isActive()) this.persistRecoveryCheckpoint();
+  };
   private readonly offlineHandler = () => { if (this.isActive()) this.persistRecoveryCheckpoint(); };
   private readonly onlineHandler = () => {
     if (this.intentionallyStopping || this.state.connected || this.state.status !== 'reconnecting') return;
@@ -181,6 +193,18 @@ export class VivoConversationClient {
     toggle: () => this.setCamera(!this.state.video.enabled),
     switch: () => this.switchCamera(),
     setDevice: (deviceId: string) => this.setVideoDevice(deviceId)
+  };
+
+  /** Optional display video for questions about the user's screen. */
+  readonly screen = {
+    isSupported: () => ScreenCapture.isSupported(),
+    getStatus: () => this.screenCapture.getStatus(),
+    getStream: () => this.screenCapture.getStream(),
+    start: (options?: ScreenCaptureOptions) => this.startScreenCapture(options),
+    share: (region?: ScreenCaptureRegion) => {
+      try { this.screenCapture.share(region); } catch (error) { throw this.report(error); }
+    },
+    stop: () => this.screenCapture.stop()
   };
 
   readonly devices = { list: () => this.listDevices() };
@@ -258,6 +282,7 @@ export class VivoConversationClient {
   async end(reason = 'user'): Promise<void> {
     if (this.destroyed) return;
     this.intentionallyStopping = true;
+    this.screenCapture.stop();
     this.clearFinalizeTimers();
     if (this.checkpointTimer) { clearTimeout(this.checkpointTimer); this.checkpointTimer = null; }
     if (this.reconnectTimer !== null && typeof window !== 'undefined') window.clearTimeout(this.reconnectTimer);
@@ -293,6 +318,7 @@ export class VivoConversationClient {
     this.media.setAudioEnabled(false);
     this.media.setVideoEnabled(false);
     this.patchState({ paused: true, status: 'paused' });
+    this.screenCapture.stop();
     this.setFloor('none', 'session-paused');
     this.persistRecoveryCheckpoint();
     this.events.emit('session.paused', { sessionId: this.state.sessionId, at: Date.now() });
@@ -914,6 +940,7 @@ export class VivoConversationClient {
     this.assistantResponseCompletePending = false;
     this.resetInterruptionCandidate();
     this.setFloor('none', 'connection-lost', at);
+    if (this.config.reconnect?.enabled === false) this.screenCapture.stop();
     this.events.emit('connection.disconnected', { reason });
     if (this.recoveryStore.config.retainOnDisconnect) {
       this.persistRecoveryCheckpoint();
@@ -971,12 +998,28 @@ export class VivoConversationClient {
     }, 120);
   }
 
+  private async startScreenCapture(options?: ScreenCaptureOptions): Promise<void> {
+    this.assertAlive();
+    if (!this.isActive() || !this.state.connected || this.state.paused || this.intentionallyStopping) {
+      throw this.report(new VivoConversationError({
+        code: 'SCREEN_SESSION_NOT_READY', message: 'Start or resume the conversation before sharing a screen.',
+        source: 'screen', recoverable: true
+      }));
+    }
+    try {
+      await this.screenCapture.start(options);
+    } catch (error) {
+      throw this.report(error);
+    }
+  }
+
   private startVideoProducer(stream: MediaStream): void {
     this.videoProducer.start(stream, {
       width: this.config.video?.width ?? 480, height: this.config.video?.height ?? 270,
       intervalMs: this.config.video?.frameIntervalMs ?? 1000, quality: this.config.video?.jpegQuality ?? 0.55
     }, (base64, mimeType) => {
-      if (!this.state.paused && this.state.connected && this.state.video.enabled) void this.adapter.sendVideo(base64, mimeType);
+      if (!this.state.paused && this.state.connected && this.state.video.enabled
+        && this.screenCapture.getStatus() !== 'sharing') void this.adapter.sendVideo(base64, mimeType);
     });
   }
 
@@ -1548,6 +1591,7 @@ export class VivoConversationClient {
   private fail(error: unknown): VivoConversationError {
     const normalized = normalizeError(error, { code: 'UNKNOWN_ERROR', source: 'unknown', recoverable: false });
     this.patchState({ status: 'error' });
+    this.screenCapture.stop();
     this.events.emit('error', normalized.toPayload());
     return normalized;
   }

@@ -1,6 +1,6 @@
 # Examples
 
-All examples target `@modellahja/vivo@1.6.0`.
+All examples target `@modellahja/vivo@1.7.0`.
 
 | File | Demonstrates |
 |---|---|

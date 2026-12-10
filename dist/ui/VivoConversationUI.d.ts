@@ -17,6 +17,8 @@ export interface VivoComponentOptions {
     /** Show live user/assistant streaming transcript in the component. Default true. */
     showTranscript?: boolean;
     autoAttachStream?: boolean;
+    /** Show optional screen selection, preview and sharing controls. Default false. */
+    showScreenShare?: boolean;
     startLabel?: string;
     endLabel?: string;
     /** conversation = direct call UI, interview = professional interview setup + call UI. */
@@ -39,6 +41,7 @@ export declare class VivoComponent {
     private readonly video;
     private readonly statusEl;
     private readonly subtitleEl;
+    private readonly screenControls;
     private readonly timerEl;
     private readonly micBtn;
     private readonly cameraBtn;

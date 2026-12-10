@@ -1,6 +1,6 @@
 # Vivo Documentation
 
-This folder is the complete documentation center for `@modellahja/vivo@1.6.0`.
+This folder is the complete documentation center for `@modellahja/vivo@1.7.0`.
 
 ## Recommended reading order
 
@@ -44,6 +44,7 @@ This folder is the complete documentation center for `@modellahja/vivo@1.6.0`.
 
 ### Manage camera, microphone, and devices
 - [Media & Devices](./MEDIA_AND_DEVICES.md)
+- [Screen Sharing & Visual Questions](./SCREEN_SHARING.md)
 
 ### Integrate from plain browser JavaScript
 - [Browser Events](./BROWSER_EVENTS.md)

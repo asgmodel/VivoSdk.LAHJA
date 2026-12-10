@@ -1,6 +1,6 @@
 {
   "name": "@modellahja/vivo",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "LAHJA Vivo realtime audio/video conversation SDK with turn-taking priority, resilient session recovery, resumable chatHistory, semantic keyPass, streaming text/audio and interview UI.",
   "keywords": [
     "audio",
@@ -48,7 +48,7 @@
     "build": "npm run clean && tsc",
     "prepublishOnly": "npm run verify:publish",
     "verify:publish": "node ./scripts/verify-publish.mjs",
-    "test:regression": "npm run build && node scripts/regression-streaming.mjs && node scripts/regression-keypass.mjs && node scripts/regression-google-keypass.mjs && node scripts/regression-turn-taking.mjs && node scripts/regression-session-recovery.mjs && node scripts/regression-google-recovery.mjs"
+    "test:regression": "npm run build && node scripts/regression-streaming.mjs && node scripts/regression-keypass.mjs && node scripts/regression-google-keypass.mjs && node scripts/regression-turn-taking.mjs && node scripts/regression-session-recovery.mjs && node scripts/regression-google-recovery.mjs && node scripts/regression-screen-sharing.mjs"
   },
   "devDependencies": {
     "typescript": "~5.8.2"

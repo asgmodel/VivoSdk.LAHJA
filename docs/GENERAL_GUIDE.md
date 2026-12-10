@@ -1,11 +1,11 @@
 # General Usage Guide
 
-This is the end-to-end guide for using `@modellahja/vivo@1.6.0` in a real application.
+This is the end-to-end guide for using `@modellahja/vivo@1.7.0` in a real application.
 
 ## 1. Install
 
 ```bash
-npm install @modellahja/vivo@1.6.0
+npm install @modellahja/vivo@1.7.0
 ```
 
 ## 2. Create the provider adapter
